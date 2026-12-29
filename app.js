@@ -598,3 +598,58 @@ async function refreshAllViews() {
     }
   });
 })();
+// === زر ريسيت كامل للنظام المحلي (مع تأكيد مزدوج) ===
+(function initFullResetButton() {
+  const settingsActions = document.querySelector("#settingsTab .actions-row");
+  if (!settingsActions || document.getElementById("fullResetBtn")) return;
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.id = "fullResetBtn";
+  btn.className = "btn btn-danger";
+  btn.textContent = "ريسيت كامل (مسح كل البيانات)";
+  settingsActions.appendChild(btn);
+
+  btn.addEventListener("click", async () => {
+    const step1 = confirm(
+      "تحذير: سيتم مسح جميع الفواتير والسجلات والأصناف المخزنة محلياً على هذا الجهاز.\nهل تريد المتابعة؟"
+    );
+    if (!step1) return;
+
+    const step2 = prompt('للتأكيد النهائي اكتب كلمة "حذف" ثم اضغط موافق:');
+    if (step2 !== "حذف") {
+      return alert("تم إلغاء الريست الكامل.");
+    }
+
+    try {
+      // 1. تفريغ مخازن IndexedDB
+      const db = await openWarehouseDB();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(["invoices", "catalog"], "readwrite");
+        tx.objectStore("invoices").clear();
+        tx.objectStore("catalog").clear();
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      });
+
+      // 2. مسح إعدادات localStorage الخاصة بالمخزن
+      ["wh_script_url", "wh_secret_token"].forEach((k) => localStorage.removeItem(k));
+
+      // 3. مسح كاش Service Worker (إن وُجد)
+      if ("caches" in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+
+      alert("تم عمل الريست الكامل بنجاح. سيتم إعادة تحميل الصفحة.");
+      location.reload();
+    } catch (err) {
+      // fallback إذا تعذر تفريغ المتاجر مباشرة
+      indexedDB.deleteDatabase("WarehouseOfflineDB");
+      localStorage.removeItem("wh_script_url");
+      localStorage.removeItem("wh_secret_token");
+      alert("تم حذف قاعدة البيانات المحلية. سيتم إعادة التحميل.");
+      location.reload();
+    }
+  });
+})();
