@@ -21,10 +21,22 @@ function logoutUnified() {
   window.location.href = "../index.html";
 }
 
+function lsStoreKey(store) { return `mandob_idb_backup_${store}`; }
+function readLSStore(store) {
+  try {
+    const arr = JSON.parse(localStorage.getItem(lsStoreKey(store)) || "[]");
+    return Array.isArray(arr) ? arr : [];
+  } catch (_) { return []; }
+}
+function writeLSStore(store, list) {
+  try { localStorage.setItem(lsStoreKey(store), JSON.stringify(list)); } catch (_) {}
+}
+
 function openDB() {
   return new Promise((resolve) => {
     if (!("indexedDB" in window)) {
       useMemFallback = true;
+      STORES.forEach((s) => readLSStore(s).forEach((v) => memStore[s].set(String(v.id), v)));
       resolve(null);
       return;
     }
@@ -36,9 +48,33 @@ function openDB() {
           if (!d.objectStoreNames.contains(store)) d.createObjectStore(store, { keyPath: "id" });
         });
       };
-      req.onsuccess = () => { db = req.result; resolve(db); };
-      req.onerror = () => { useMemFallback = true; resolve(null); };
-      req.onblocked = () => { useMemFallback = true; resolve(null); };
+      req.onsuccess = async () => {
+        db = req.result;
+        // استعادة أي بيانات احتياطية إذا كانت IndexedDB فارغة بعد إعادة تشغيل أو حظر
+        for (const s of STORES) {
+          const cur = await txGetAll(s);
+          if (!cur.length) {
+            const bak = readLSStore(s);
+            for (const v of bak) {
+              memStore[s].set(String(v.id), v);
+              try { db.transaction(s, "readwrite").objectStore(s).put(v); } catch (_) {}
+            }
+          } else {
+            writeLSStore(s, cur);
+          }
+        }
+        resolve(db);
+      };
+      req.onerror = () => {
+        useMemFallback = true;
+        STORES.forEach((s) => readLSStore(s).forEach((v) => memStore[s].set(String(v.id), v)));
+        resolve(null);
+      };
+      req.onblocked = () => {
+        useMemFallback = true;
+        STORES.forEach((s) => readLSStore(s).forEach((v) => memStore[s].set(String(v.id), v)));
+        resolve(null);
+      };
     } catch (_) {
       useMemFallback = true;
       resolve(null);
@@ -57,32 +93,44 @@ function txGetAll(store) {
   });
 }
 
+async function syncStoreBackup(store) {
+  const list = await txGetAll(store);
+  writeLSStore(store, list);
+}
+
 function txPut(store, v) {
   memStore[store].set(String(v.id), v);
-  if (useMemFallback || !db) return Promise.resolve();
+  if (useMemFallback || !db) {
+    writeLSStore(store, Array.from(memStore[store].values()));
+    return Promise.resolve();
+  }
   return new Promise((resolve) => {
     try {
       const t = db.transaction(store, "readwrite").objectStore(store).put(v);
-      t.onsuccess = () => resolve();
-      t.onerror = () => resolve();
-    } catch (_) { resolve(); }
+      t.onsuccess = () => { syncStoreBackup(store); resolve(); };
+      t.onerror = () => { writeLSStore(store, Array.from(memStore[store].values())); resolve(); };
+    } catch (_) { writeLSStore(store, Array.from(memStore[store].values())); resolve(); }
   });
 }
 
 function txDelete(store, id) {
   memStore[store].delete(String(id));
-  if (useMemFallback || !db) return Promise.resolve();
+  if (useMemFallback || !db) {
+    writeLSStore(store, Array.from(memStore[store].values()));
+    return Promise.resolve();
+  }
   return new Promise((resolve) => {
     try {
       const t = db.transaction(store, "readwrite").objectStore(store).delete(id);
-      t.onsuccess = () => resolve();
-      t.onerror = () => resolve();
-    } catch (_) { resolve(); }
+      t.onsuccess = () => { syncStoreBackup(store); resolve(); };
+      t.onerror = () => { writeLSStore(store, Array.from(memStore[store].values())); resolve(); };
+    } catch (_) { writeLSStore(store, Array.from(memStore[store].values())); resolve(); }
   });
 }
 
 function txClear(store) {
   memStore[store].clear();
+  writeLSStore(store, []);
   if (useMemFallback || !db) return Promise.resolve();
   return new Promise((resolve) => {
     try {
@@ -144,6 +192,7 @@ async function initApp() {
     window.location.href = "../index.html";
     return;
   }
+  try { localStorage.setItem("unified_session_backup", JSON.stringify(sess)); } catch (_) {}
   const badge = document.getElementById("repUserBadge");
   if (badge) badge.textContent = `المندوب: ${sess.name} (${sess.id})`;
 
@@ -470,8 +519,8 @@ async function exportStatementExcelCSV() {
 
 async function refreshDatalists() {
   const [customers, items] = await Promise.all([txGetAll("customers"), txGetAll("items")]);
-  document.getElementById("customersDatalist").innerHTML = customers.map((c) => `<option value="${c.code} - ${c.name}"></option>`).join("");
-  document.getElementById("itemsDatalist").innerHTML = items.map((i) => `<option value="${i.code} - ${i.name}"></option>`).join("");
+  cachedCustomersDD = customers;
+  cachedItemsDD = items;
 }
 async function findCustomerByInput(val) {
   const customers = await txGetAll("customers");
@@ -1247,4 +1296,94 @@ async function exportReconcileA4PDF() {
     rows
   });
   await renderHTMLToA4PDF(html, `reconcile_${date}_A4.pdf`);
+}
+
+
+let cachedCustomersDD = [];
+let cachedItemsDD = [];
+
+function hideAllSearchDropdowns() {
+  ["docCustomerDropdown", "payCustomerDropdown", "stmtCustomerDropdown", "itemDropdown"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.add("hidden");
+  });
+}
+
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".search-dd-wrap")) hideAllSearchDropdowns();
+});
+
+async function filterCustomerDropdown(target) {
+  const map = {
+    doc: { inp: "docCustomerSearch", dd: "docCustomerDropdown", fn: "selectCustomerFromDD('doc', " },
+    pay: { inp: "payCustomerSearch", dd: "payCustomerDropdown", fn: "selectCustomerFromDD('pay', " },
+    stmt: { inp: "stmtCustomerSearch", dd: "stmtCustomerDropdown", fn: "selectCustomerFromDD('stmt', " }
+  };
+  const cfg = map[target];
+  if (!cfg) return;
+  if (!cachedCustomersDD.length) cachedCustomersDD = await txGetAll("customers");
+  const q = (document.getElementById(cfg.inp)?.value || "").trim().toLowerCase();
+  const matches = cachedCustomersDD.filter((c) =>
+    !q || String(c.code).toLowerCase().includes(q) || String(c.name || "").toLowerCase().includes(q) || String(c.phone || "").toLowerCase().includes(q)
+  ).slice(0, 25);
+
+  const dd = document.getElementById(cfg.dd);
+  if (!dd) return;
+  if (!matches.length) {
+    dd.innerHTML = `<div class="search-dd-item"><span class="search-dd-sub">لا توجد نتائج مطابقة</span></div>`;
+  } else {
+    dd.innerHTML = matches.map((c) => `
+      <div class="search-dd-item" onmousedown="${cfg.fn}'${String(c.code).replace(/'/g, "\'")}')">
+        <div><strong>${c.name}</strong> <span class="search-dd-sub">(${c.code})</span></div>
+        <span class="search-dd-sub">${Number(c.prevBalance || 0).toFixed(2)}</span>
+      </div>
+    `).join("");
+  }
+  dd.classList.remove("hidden");
+}
+
+async function selectCustomerFromDD(target, code) {
+  const cust = cachedCustomersDD.find((c) => String(c.code) === String(code));
+  if (!cust) return;
+  hideAllSearchDropdowns();
+  if (target === "doc") {
+    document.getElementById("docCustomerSearch").value = `${cust.code} - ${cust.name}`;
+    await onDocCustomerSelect();
+  } else if (target === "pay") {
+    document.getElementById("payCustomerSearch").value = `${cust.code} - ${cust.name}`;
+    await onPayCustomerSelect();
+  } else if (target === "stmt") {
+    document.getElementById("stmtCustomerSearch").value = `${cust.code} - ${cust.name}`;
+    await renderStatement();
+  }
+}
+
+async function filterItemDropdown() {
+  if (!cachedItemsDD.length) cachedItemsDD = await txGetAll("items");
+  const q = (document.getElementById("itemSearch")?.value || "").trim().toLowerCase();
+  const matches = cachedItemsDD.filter((i) =>
+    !q || String(i.code).toLowerCase().includes(q) || String(i.name || "").toLowerCase().includes(q)
+  ).slice(0, 30);
+
+  const dd = document.getElementById("itemDropdown");
+  if (!dd) return;
+  if (!matches.length) {
+    dd.innerHTML = `<div class="search-dd-item"><span class="search-dd-sub">لا توجد أصناف مطابقة</span></div>`;
+  } else {
+    dd.innerHTML = matches.map((i) => `
+      <div class="search-dd-item" onmousedown="selectItemFromDD('${String(i.code).replace(/'/g, "\'")}')">
+        <div><strong>${i.name}</strong> <span class="search-dd-sub">(${i.code})</span></div>
+        <span class="search-dd-sub">رصيد: ${Number(i.stock || 0)}</span>
+      </div>
+    `).join("");
+  }
+  dd.classList.remove("hidden");
+}
+
+async function selectItemFromDD(code) {
+  const item = cachedItemsDD.find((i) => String(i.code) === String(code));
+  if (!item) return;
+  hideAllSearchDropdowns();
+  document.getElementById("itemSearch").value = `${item.code} - ${item.name}`;
+  await onItemSearchPreview();
 }

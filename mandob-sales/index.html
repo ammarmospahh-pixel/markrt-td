@@ -50,7 +50,7 @@
             <h1>لوحة تحكم المندوب</h1>
             <p id="homeDateLabel" class="hero-date"></p>
           </div>
-          <div class="hero-badge">تخزين محلي IndexedDB + مزامنة مع المخزن</div>
+          <div class="hero-badge">تخزين محلي IndexedDB (يعمل بدون نت) + مزامنة عند الاتصال</div>
         </div>
 
         <div class="home-grid">
@@ -114,7 +114,10 @@
             </div>
             <div>
               <label>اختر العميل (لكشف الحساب)</label>
-              <input id="stmtCustomerSearch" type="text" list="customersDatalist" placeholder="اكتب كود أو اسم العميل..." onchange="renderStatement()" />
+              <div class="search-dd-wrap">
+                <input id="stmtCustomerSearch" type="text" autocomplete="off" placeholder="اكتب كود أو اسم العميل..." oninput="filterCustomerDropdown('stmt')" onfocus="filterCustomerDropdown('stmt')" onchange="renderStatement()" />
+                <div id="stmtCustomerDropdown" class="search-dd-list hidden"></div>
+              </div>
             </div>
             <div class="meta-pill">
               <span class="meta-lbl">الرصيد الختامي الظاهر</span>
@@ -224,8 +227,10 @@
 
         <div class="card">
           <label>اختيار العميل (بالكود أو الاسم - من الداتا فقط)</label>
-          <input id="docCustomerSearch" type="text" list="customersDatalist" placeholder="اكتب كود أو اسم العميل..." onchange="onDocCustomerSelect()" />
-          <datalist id="customersDatalist"></datalist>
+          <div class="search-dd-wrap">
+            <input id="docCustomerSearch" type="text" autocomplete="off" placeholder="اكتب كود أو اسم العميل..." oninput="filterCustomerDropdown('doc')" onfocus="filterCustomerDropdown('doc')" onchange="onDocCustomerSelect()" />
+            <div id="docCustomerDropdown" class="search-dd-list hidden"></div>
+          </div>
           <div id="docCustomerInfo" class="customer-chip-info"></div>
         </div>
 
@@ -234,8 +239,10 @@
           <div class="grid-4">
             <div>
               <label>الصنف (كود أو اسم)</label>
-              <input id="itemSearch" type="text" list="itemsDatalist" placeholder="ابحث بالكود أو اسم الصنف..." onchange="onItemSearchPreview()" />
-              <datalist id="itemsDatalist"></datalist>
+              <div class="search-dd-wrap">
+                <input id="itemSearch" type="text" autocomplete="off" placeholder="ابحث بالكود أو اسم الصنف..." oninput="filterItemDropdown()" onfocus="filterItemDropdown()" onchange="onItemSearchPreview()" />
+                <div id="itemDropdown" class="search-dd-list hidden"></div>
+              </div>
               <div id="itemStockHint" class="hint-text"></div>
             </div>
             <div>
@@ -298,7 +305,10 @@
         </div>
         <div class="card">
           <label>العميل (كود أو اسم - من الداتا فقط)</label>
-          <input id="payCustomerSearch" type="text" list="customersDatalist" placeholder="ابحث عن العميل..." onchange="onPayCustomerSelect()" />
+          <div class="search-dd-wrap">
+            <input id="payCustomerSearch" type="text" autocomplete="off" placeholder="ابحث عن العميل..." oninput="filterCustomerDropdown('pay')" onfocus="filterCustomerDropdown('pay')" onchange="onPayCustomerSelect()" />
+            <div id="payCustomerDropdown" class="search-dd-list hidden"></div>
+          </div>
           <div class="grid-3 mt">
             <div>
               <label>الحساب السابق الحالي (محدّث)</label>
