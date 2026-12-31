@@ -1205,11 +1205,56 @@ function printReconcileReport() {
 }
 
 async function exportWhatsAppPNG() {
-  if (!lastSavedRecord || typeof html2canvas !== "function") return alert("استخدم الطباعة أو تأكد من الإنترنت.");
-  const area = document.getElementById("printArea"); area.innerHTML = buildReceiptHTML(lastSavedRecord); area.style.display = "block";
-  const canvas = await html2canvas(area.firstElementChild, { scale: 2 }); area.style.display = "none";
-  const a = document.createElement("a"); a.href = canvas.toDataURL("image/png"); a.download = `${lastSavedRecord.id}.png`; a.click();
-  window.open("https://wa.me/", "_blank"); finishAndClearExport();
+  if (!lastSavedRecord) return alert("لا يوجد مستند محفوظ للمشاركة");
+  if (typeof html2canvas !== "function") return alert("مكتبة تحويل الصورة غير متاحة، تأكد من تحميل الصفحة مرة بالإنترنت.");
+
+  const area = document.getElementById("printArea");
+  area.innerHTML = buildReceiptHTML(lastSavedRecord);
+  area.style.display = "block";
+  area.style.position = "fixed";
+  area.style.left = "-9999px";
+  area.style.top = "0";
+
+  let canvas;
+  try {
+    canvas = await html2canvas(area.firstElementChild, { scale: 2, backgroundColor: "#ffffff", useCORS: true });
+  } finally {
+    area.style.display = "";
+    area.style.position = "";
+    area.style.left = "";
+    area.style.top = "";
+  }
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) return alert("تعذر تجهيز صورة الفاتورة");
+
+  const fileName = `${lastSavedRecord.id || "invoice"}.png`;
+  const imageFile = new File([blob], fileName, { type: "image/png" });
+
+  // فتح نافذة مشاركة النظام مباشرة (تختار منها واتساب وتحدد الشخص وتُرسل كصورة PNG فوراً)
+  if (navigator.canShare && navigator.canShare({ files: [imageFile] }) && typeof navigator.share === "function") {
+    try {
+      await navigator.share({
+        files: [imageFile],
+        title: `فاتورة ${lastSavedRecord.customer?.name || ""}`,
+        text: `مستند رقم ${lastSavedRecord.id} - ${lastSavedRecord.customer?.name || ""}`
+      });
+      finishAndClearExport();
+      return;
+    } catch (err) {
+      if (err && err.name === "AbortError") return; // المستخدم أغلق نافذة المشاركة
+    }
+  }
+
+  // بديل في حال فتح الصفحة من متصفح ديسكتوب لا يدعم مشاركة الملفات
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  alert("تم تجهيز صورة الفاتورة PNG (متصفحك لا يدعم المشاركة المباشرة للملفات، يمكنك مشاركتها من الموبايل مباشرة).");
+  finishAndClearExport();
 }
 async function exportPDF() {
   if (!lastSavedRecord || typeof html2canvas !== "function" || !window.jspdf) return alert("استخدم الطباعة أو تأكد من الإنترنت.");
