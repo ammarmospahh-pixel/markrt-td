@@ -828,37 +828,124 @@ function printThermalSystemDialog() {
   finishAndClearExport();
 }
 
-async function printStatementReport() {
+async function buildStatementInvoiceCardsHTML() {
   const sess = getUnifiedSession();
   const mode = document.getElementById("stmtMode").value;
   const custInput = document.getElementById("stmtCustomerSearch").value;
   const cust = custInput ? await findCustomerByInput(custInput) : null;
   if (mode === "by_customer" && !cust) {
-    return alert("اختر عميلاً أولاً لطباعة كشف حسابه");
+    throw new Error("اختر عميلاً أولاً لعرض كشف حسابه");
   }
-  await renderStatement();
-  const tableHTML = document.querySelector("#statementView table").outerHTML;
-  const finalBal = document.getElementById("stmtFinalBalance").textContent;
-  const title = mode === "by_customer"
-    ? `كشف حساب عميل: ${cust.name} (${cust.code})`
-    : "كشف معاملات اليوم الشامل (مرتب بالعميل ثم التاريخ)";
 
-  const reportHTML = `
-    <div dir="rtl">
-      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:12px;">
-        <div>
-          <h2 style="margin:0 0 4px;">${title}</h2>
-          <div style="font-size:12px;color:#475569;">المندوب: ${sess?.name || "-"} (${sess?.id || "-"}) | التاريخ: ${todayFixed()}</div>
+  const rows = await buildSortedTransactions();
+  const filtered = mode === "by_customer"
+    ? rows.filter((r) => String(r.customer?.code) === String(cust.code))
+    : rows;
+
+  const customers = await txGetAll("customers");
+  const runningMap = new Map();
+  customers.forEach((c) => runningMap.set(String(c.code), Number(c.prevBalance || 0)));
+
+  const typeTitleMap = {
+    sale: "فاتورة مبيعات",
+    return: "إشعار مرتجع عميل",
+    payment: "إيصال سداد عميل"
+  };
+
+  const cards = filtered.map((r) => {
+    const code = String(r.customer?.code || "");
+    const prevBal = runningMap.get(code) ?? 0;
+    const net = Number(r.net || 0);
+    const cash = Number(r.payCash || 0);
+    const bank = Number(r.payBank || 0);
+    const paid = cash + bank;
+
+    let afterBal = prevBal;
+    if (r.type === "sale") afterBal = prevBal + net - paid;
+    else if (r.type === "return") afterBal = prevBal - net + paid;
+    else afterBal = prevBal - paid;
+    runningMap.set(code, afterBal);
+
+    const lines = Array.isArray(r.lines) ? r.lines : [];
+    const linesRowsHTML = lines.length
+      ? lines.map((l) => `
+          <tr>
+            <td style="text-align:right;">${l.name || "-"}</td>
+            <td>${Number(l.qty || 0)}</td>
+            <td>${Number(l.price || 0).toFixed(2)}</td>
+            <td><strong>${Number(l.total || 0).toFixed(2)}</strong></td>
+          </tr>
+        `).join("")
+      : `
+          <tr>
+            <td style="text-align:right;">${r.note || "تحصيل / سداد نقدي وبنكي"}</td>
+            <td>-</td>
+            <td>-</td>
+            <td><strong>${paid.toFixed(2)}</strong></td>
+          </tr>
+        `;
+
+    const netLabel = r.type === "return" ? "صافي المرتجع:" : (r.type === "payment" ? "إجمالي السداد:" : "صافي الفاتورة:");
+    const netValue = r.type === "payment" ? paid : net;
+
+    return `
+      <div class="stmt-invoice-card">
+        <div class="stmt-inv-head">
+          <h3>${typeTitleMap[r.type] || r.kind || "مستند"}</h3>
+          <div class="stmt-inv-sub">رقم المستند: ${r.id || "-"} | المندوب: ${r.repName || sess?.name || "-"}</div>
         </div>
-        <div style="background:#f1f5f9;border:1px solid #94a3b8;padding:8px 14px;border-radius:8px;text-align:center;">
-          <div style="font-size:11px;color:#475569;">الرصيد الختامي</div>
-          <strong style="font-size:16px;">${finalBal}</strong>
+        <div class="stmt-inv-meta">
+          <div><strong>التاريخ:</strong> ${r.date || todayFixed()}</div>
+          <div><strong>العميل:</strong> ${r.customer?.name || "-"} (${r.customer?.code || ""})</div>
+        </div>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th style="text-align:right;">الصنف</th>
+              <th>كمية</th>
+              <th>سعر</th>
+              <th>إجمالي</th>
+            </tr>
+          </thead>
+          <tbody>${linesRowsHTML}</tbody>
+        </table>
+        <div class="stmt-inv-summary">
+          <div class="stmt-inv-sum-row"><span>الحساب السابق:</span><span>${prevBal.toFixed(2)}</span></div>
+          <div class="stmt-inv-sum-row"><span>${netLabel}</span><span>${netValue.toFixed(2)}</span></div>
+          <div class="stmt-inv-sum-row"><span>سداد نقدي:</span><span>${cash.toFixed(2)}</span></div>
+          <div class="stmt-inv-sum-row"><span>سداد بنكي:</span><span>${bank.toFixed(2)}</span></div>
+          <div class="stmt-inv-total-bar"><span>الرصيد المتبقي الحالي:</span><span>${afterBal.toFixed(2)}</span></div>
         </div>
       </div>
-      ${tableHTML}
+    `;
+  });
+
+  const headerTitle = mode === "by_customer"
+    ? `كشف حساب عميل: ${cust.name} (${cust.code})`
+    : "كشف معاملات اليوم الشامل (فواتير مرتبة تحت بعضها)";
+
+  return `
+    <div dir="rtl" class="stmt-cards-wrapper">
+      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:12px;">
+        <div>
+          <h2 style="margin:0 0 4px;">${headerTitle}</h2>
+          <div style="font-size:12px;color:#475569;">المندوب: ${sess?.name || "-"} (${sess?.id || "-"}) | التاريخ: ${todayFixed()} | عدد المستندات: ${filtered.length}</div>
+        </div>
+      </div>
+      <div class="stmt-cards-stack">
+        ${cards.join("") || `<div class="stmt-invoice-card" style="text-align:center;">لا توجد معاملات مسجلة اليوم</div>`}
+      </div>
     </div>
   `;
-  triggerPrintMode("print-report", reportHTML);
+}
+
+async function printStatementReport() {
+  try {
+    const html = await buildStatementInvoiceCardsHTML();
+    triggerPrintMode("print-report", html);
+  } catch (err) {
+    alert(err.message || "تعذر تجهيز الطباعة");
+  }
 }
 
 let repRecRows = [];
@@ -1231,45 +1318,12 @@ async function exportA4PDF() {
 }
 
 async function exportStatementA4PDF() {
-  const mode = document.getElementById("stmtMode").value;
-  const custInput = document.getElementById("stmtCustomerSearch").value;
-  const cust = custInput ? await findCustomerByInput(custInput) : null;
-  if (mode === "by_customer" && !cust) return alert("اختر عميلاً أولاً لتصدير كشف حسابه PDF");
-  await renderStatement();
-
-  const rows = await buildSortedTransactions();
-  const filtered = mode === "by_customer" ? rows.filter(r => String(r.customer?.code) === String(cust.code)) : rows;
-  const runningMap = new Map();
-  const customers = await txGetAll("customers");
-  customers.forEach(c => runningMap.set(String(c.code), Number(c.prevBalance || 0)));
-
-  const pdfRows = filtered.map(r => {
-    const code = String(r.customer?.code || "");
-    let bal = runningMap.get(code) ?? 0;
-    const net = Number(r.net || 0);
-    const paid = Number(r.payCash || 0) + Number(r.payBank || 0);
-    if (r.type === "sale") bal += net - paid;
-    else if (r.type === "return") bal -= net - paid;
-    else bal -= paid;
-    runningMap.set(code, bal);
-    const linesSummary = (r.lines || []).length ? r.lines.map(l => `${l.name} (${l.qty}×${Number(l.price).toFixed(2)})`).join(" | ") : (r.note || "تحصيل");
-    return [r.date || "", r.customer?.name || "", r.kind, linesSummary, net.toFixed(2), Number(r.payCash || 0).toFixed(2), Number(r.payBank || 0).toFixed(2), `<strong>${bal.toFixed(2)}</strong>`];
-  });
-
-  const finalBal = document.getElementById("stmtFinalBalance").textContent;
-  const html = buildA4SheetHTML({
-    title: mode === "by_customer" ? `كشف حساب عميل: ${cust.name}` : "كشف معاملات اليوم الشامل (A4)",
-    docCode: "STMT-" + todayISO(),
-    subtitle: mode === "by_customer" ? `<strong>كود العميل:</strong> ${cust.code} &nbsp;|&nbsp; <strong>العنوان:</strong> ${cust.address || "-"}` : "مرتب بالعميل ثم التاريخ",
-    kpis: [
-      { label: "عدد الحركات", value: String(filtered.length) },
-      { label: "الرصيد الختامي", value: finalBal }
-    ],
-    sectionTitle: "سجل المعاملات والرصيد التراكمي",
-    headers: ["التاريخ", "العميل", "النوع", "تفاصيل البنود", "الصافي", "نقدي", "بنكي", "الرصيد"],
-    rows: pdfRows
-  });
-  await renderHTMLToA4PDF(html, `statement_${todayISO()}_A4.pdf`);
+  try {
+    const html = await buildStatementInvoiceCardsHTML();
+    await renderHTMLToA4PDF(html, `statement_cards_${todayISO()}_A4.pdf`);
+  } catch (err) {
+    alert(err.message || "تعذر تصدير كشف الحساب PDF");
+  }
 }
 
 async function exportReconcileA4PDF() {
