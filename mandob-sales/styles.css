@@ -499,3 +499,31 @@ html, body {
 }
 
 .home-btn.card-customers { border-top: 4px solid #0284c7; }
+
+
+.home-btn.card-item-move { border-top: 4px solid #7c3aed; }
+.last-item-hint {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fef3c7;
+  border: 1.5px solid #f59e0b;
+  color: #78350f;
+  font-size: 12.5px;
+  font-weight: 800;
+  line-height: 1.5;
+}
+.item-move-banner {
+  background: #eff6ff;
+  border: 1.5px solid #2563eb;
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}

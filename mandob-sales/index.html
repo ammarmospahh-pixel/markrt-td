@@ -6,10 +6,10 @@
   <meta name="theme-color" content="#0b1120" />
   <title>نظام المندوب الاحترافي</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css?v=17" />
+  <link rel="stylesheet" href="styles.css?v=18" />
   <script defer src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
-  <script defer src="app.js?v=17"></script>
+  <script defer src="app.js?v=18"></script>
 </head>
 <body>
   <header class="topbar">
@@ -94,6 +94,12 @@
             <span class="icon-wrap">👥</span>
             <span class="btn-title">بيانات العملاء وحسابات اليوم</span>
             <span class="btn-desc">بحث، الحساب السابق الثابت، آخر حساب، وطباعة فواتير العميل</span>
+          </button>
+
+          <button type="button" class="home-btn card-item-move" onclick="openItemMovementView()">
+            <span class="icon-wrap">📦</span>
+            <span class="btn-title">حركة الصنف</span>
+            <span class="btn-desc">بحث عن سعر الصنف ومين أخده والتاريخ والكمية</span>
           </button>
         </div>
 
@@ -252,6 +258,7 @@
                 <div id="itemDropdown" class="search-dd-list hidden"></div>
               </div>
               <div id="itemStockHint" class="hint-text"></div>
+              <div id="customerLastItemHint" class="last-item-hint hidden"></div>
             </div>
             <div>
               <label>الكمية (قطعة)</label>
@@ -380,6 +387,47 @@
             </div>
           </div>
           <div id="homeCustomersGrid" class="home-cust-grid"></div>
+        </div>
+      </section>
+
+    
+      <section id="itemMovementView" class="view">
+        <div class="doc-topbar">
+          <button type="button" class="btn btn-outline" onclick="showView('homeView')">← رجوع للرئيسية</button>
+          <h2>📦 حركة الصنف والأسعار</h2>
+        </div>
+
+        <div class="card">
+          <div class="home-cust-header">
+            <div>
+              <h3 style="margin:0 0 4px;">بحث في حركة الأصناف</h3>
+              <span id="itemMoveSummary" style="font-size:12.5px;color:#475569;font-weight:700;">اكتب اسم أو كود الصنف أو اسم العميل...</span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;flex:1 1 320px;max-width:540px;">
+              <input id="itemMoveSearch" type="text" autocomplete="off" style="margin:0;flex:1 1 220px;border:1.5px solid #2563eb;" placeholder="🔍 ابحث باسم الصنف أو الكود أو اسم العميل..." oninput="renderItemMovementTable()" />
+              <button type="button" class="btn btn-dark" onclick="syncItemHistoryFromCloud(true)">🔄 تحديث من السيرفر</button>
+            </div>
+          </div>
+
+          <div id="itemMoveItemCard" class="item-move-banner hidden"></div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>رقم الفاتورة</th>
+                  <th>النوع</th>
+                  <th>العميل</th>
+                  <th>الصنف</th>
+                  <th>الكمية</th>
+                  <th>السعر</th>
+                  <th>الإجمالي</th>
+                </tr>
+              </thead>
+              <tbody id="itemMoveBody"></tbody>
+            </table>
+          </div>
         </div>
       </section>
 

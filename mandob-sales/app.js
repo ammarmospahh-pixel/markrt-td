@@ -550,12 +550,40 @@ async function onDocCustomerSelect() {
   document.getElementById("docPrevBalance").textContent = (await getCustomerLiveBalance(c.code, editingDocId)).toFixed(2);
   document.getElementById("docCustomerInfo").textContent = `📞 ${c.phone || "-"} | 📍 ${c.address || "-"}`;
   recalcDoc();
+  if (document.getElementById("itemSearch")?.value) await onItemSearchPreview();
 }
 async function onItemSearchPreview() {
   const item = await findItemByInput(document.getElementById("itemSearch").value);
   const hint = document.getElementById("itemStockHint");
-  if (!item) { hint.textContent = ""; return; }
+  const lastHint = document.getElementById("customerLastItemHint");
+  if (!item) {
+    hint.textContent = "";
+    if (lastHint) { lastHint.textContent = ""; lastHint.classList.add("hidden"); }
+    return;
+  }
   hint.textContent = `المتاح بالمخزن حالياً: ${await getItemLiveStock(item.code, editingDocId)} قطعة`;
+
+  // تعبئة السعر الافتراضي للصنف إن وُجد وكان السعر الحالي 0
+  const priceInp = document.getElementById("itemPrice");
+  if (priceInp && Number(priceInp.value || 0) === 0 && Number(item.price || 0) > 0) {
+    priceInp.value = Number(item.price);
+  }
+
+  // إظهار آخر مرة أخذ فيها هذا العميل نفس الصنف (السعر + التاريخ + رقم الفاتورة)
+  if (lastHint) {
+    const cust = selectedCustomer || await findCustomerByInput(document.getElementById("docCustomerSearch")?.value || "");
+    const lastRec = await getCustomerLastItemPurchase(cust?.code, cust?.name, item.code, item.name, editingDocId);
+    if (lastRec) {
+      lastHint.innerHTML = `📌 آخر مرة أخذها العميل: بسعر <strong>${Number(lastRec.price).toFixed(2)}</strong> (كمية ${lastRec.qty}) — بتاريخ <strong>${lastRec.dateLabel}</strong> — فاتورة رقم <strong>${lastRec.docId}</strong>`;
+      lastHint.classList.remove("hidden");
+      if (priceInp && Number(priceInp.value || 0) === 0) {
+        priceInp.value = Number(lastRec.price);
+      }
+    } else {
+      lastHint.innerHTML = `ℹ️ لم يسبق لهذا العميل أخذ هذا الصنف في السجل المسجل.`;
+      lastHint.classList.remove("hidden");
+    }
+  }
 }
 async function addOrUpdateLineItem() {
   const item = await findItemByInput(document.getElementById("itemSearch").value);
@@ -566,7 +594,7 @@ async function addOrUpdateLineItem() {
   const idx = currentLines.findIndex((l) => l.code === item.code);
   const line = { code: item.code, name: item.name, qty, price, total: qty * price };
   if (idx >= 0) currentLines[idx] = line; else currentLines.push(line);
-  document.getElementById("itemSearch").value = ""; document.getElementById("itemStockHint").textContent = "";
+  document.getElementById("itemSearch").value = ""; document.getElementById("itemStockHint").textContent = ""; const lh = document.getElementById("customerLastItemHint"); if (lh) { lh.textContent = ""; lh.classList.add("hidden"); }
   document.getElementById("itemQty").value = 1; document.getElementById("itemPrice").value = 0;
   renderDocLines(); recalcDoc();
 }
@@ -768,8 +796,9 @@ async function downloadMasterData() {
     ]);
     await txClear("customers"); await txClear("items");
     for (const r of (cRes.rows || [])) await txPut("customers", { id: String(r[0]), code: String(r[0]), name: String(r[1] || ""), prevBalance: Number(r[2] || 0), phone: String(r[3] || ""), address: String(r[4] || "") });
-    for (const r of (iRes.rows || [])) await txPut("items", { id: String(r[0]), code: String(r[0]), name: String(r[1] || ""), stock: Number(r[3] || 0) });
-    await refreshDatalists(); alert("تم تحميل وتحديث بيانات العملاء والأصناف بنجاح");
+    for (const r of (iRes.rows || [])) await txPut("items", { id: String(r[0]), code: String(r[0]), name: String(r[1] || ""), stock: Number(r[3] || 0), price: Number(r[4] || 0) });
+    await syncItemHistoryFromCloud(false);
+    await refreshDatalists(); alert("تم تحميل وتحديث بيانات العملاء والأصناف وسجل الأسعار بنجاح");
   } catch (_) { alert("تعذر التحميل، تأكد من الاتصال والرابط وكلمة السر"); }
 }
 async function uploadAndArchiveData() {
@@ -1705,4 +1734,204 @@ async function printCustomerTodayDocsThermal(customerCode) {
 async function openCustomersView() {
   showView("customersView");
   await renderHomeCustomersCards();
+}
+
+
+// =========================================================
+// سجل حركة الأصناف + آخر سعر وتاريخ فاتورة للعميل
+// =========================================================
+function getCachedCloudItemHistory() {
+  try {
+    const arr = JSON.parse(localStorage.getItem("mandob_item_history_cache") || "[]");
+    return Array.isArray(arr) ? arr : [];
+  } catch (_) { return []; }
+}
+
+async function syncItemHistoryFromCloud(showAlert = false) {
+  const cfg = await getActiveConfig();
+  if (!cfg.scriptUrl || !cfg.secret || !navigator.onLine) {
+    if (showAlert) alert("لا يوجد اتصال بالإنترنت أو رابط السيرفر غير مضبوط. سيتم العرض من البيانات المحلية.");
+    return;
+  }
+  try {
+    const sep = cfg.scriptUrl.includes("?") ? "&" : "?";
+    const res = await fetch(`${cfg.scriptUrl}${sep}action=item_history&secret=${encodeURIComponent(cfg.secret)}`).then((r) => r.json());
+    if (res.ok && Array.isArray(res.rows)) {
+      const mapped = res.rows.map((r) => ({
+        isoDate: String(r[0] || "").slice(0, 10),
+        dateLabel: String(r[1] || r[0] || ""),
+        docType: String(r[2] || "sale"),
+        docId: String(r[3] || ""),
+        repId: String(r[4] || ""),
+        repName: String(r[5] || ""),
+        customerCode: String(r[6] || ""),
+        customerName: String(r[7] || ""),
+        itemCode: String(r[8] || ""),
+        itemName: String(r[9] || ""),
+        qty: Number(r[10] || 0),
+        price: Number(r[11] || 0),
+        total: Number(r[12] || 0),
+        ts: Number(String(r[3] || "").split("_")[1] || 0)
+      }));
+      localStorage.setItem("mandob_item_history_cache", JSON.stringify(mapped));
+      if (showAlert) alert(`تم تحديث سجل حركة الأصناف (${mapped.length} حركة).`);
+    }
+  } catch (_) {
+    if (showAlert) alert("تعذر تحديث سجل الأصناف من السيرفر.");
+  }
+}
+
+async function getAllMergedItemMovements() {
+  const [localInvs, localRets] = await Promise.all([txGetAll("invoices"), txGetAll("returns")]);
+  const cloudRows = getCachedCloudItemHistory();
+  const seenDocItem = new Set();
+  const all = [];
+
+  const pushEntry = (e) => {
+    const key = `${e.docId}__${e.itemCode}__${e.qty}__${e.price}`;
+    if (seenDocItem.has(key)) return;
+    seenDocItem.add(key);
+    all.push(e);
+  };
+
+  // الحركات المحلية على الجهاز (الأحدث أولاً)
+  localInvs.forEach((inv) => {
+    const ts = Number(String(inv.id || "").split("_")[1] || 0);
+    (inv.lines || []).forEach((l) => {
+      pushEntry({
+        isoDate: inv.isoDate || todayISO(),
+        dateLabel: inv.date || todayFixed(),
+        docType: "sale",
+        docId: inv.id,
+        repId: inv.repId || "",
+        repName: inv.repName || "",
+        customerCode: String(inv.customer?.code || ""),
+        customerName: String(inv.customer?.name || ""),
+        itemCode: String(l.code || ""),
+        itemName: String(l.name || ""),
+        qty: Number(l.qty || 0),
+        price: Number(l.price || 0),
+        total: Number(l.total || 0),
+        ts
+      });
+    });
+  });
+
+  localRets.forEach((ret) => {
+    const ts = Number(String(ret.id || "").split("_")[1] || 0);
+    (ret.lines || []).forEach((l) => {
+      pushEntry({
+        isoDate: ret.isoDate || todayISO(),
+        dateLabel: ret.date || todayFixed(),
+        docType: "return",
+        docId: ret.id,
+        repId: ret.repId || "",
+        repName: ret.repName || "",
+        customerCode: String(ret.customer?.code || ""),
+        customerName: String(ret.customer?.name || ""),
+        itemCode: String(l.code || ""),
+        itemName: String(l.name || ""),
+        qty: Number(l.qty || 0),
+        price: Number(l.price || 0),
+        total: Number(l.total || 0),
+        ts
+      });
+    });
+  });
+
+  // الحركات السحابية المحفوظة في الكاش
+  cloudRows.forEach((r) => pushEntry(r));
+
+  return all.sort((a, b) => {
+    if ((b.ts || 0) !== (a.ts || 0)) return (b.ts || 0) - (a.ts || 0);
+    return String(b.isoDate || "").localeCompare(String(a.isoDate || ""));
+  });
+}
+
+async function getCustomerLastItemPurchase(custCode, custName, itemCode, itemName, excludeDocId = null) {
+  if (!custCode && !custName) return null;
+  const all = await getAllMergedItemMovements();
+  const cCode = String(custCode || "").trim();
+  const cName = String(custName || "").trim();
+  const iCode = String(itemCode || "").trim();
+  const iName = String(itemName || "").trim();
+
+  return all.find((r) => {
+    if (r.docType !== "sale") return false;
+    if (excludeDocId && r.docId === excludeDocId) return false;
+    const custMatch = (cCode && r.customerCode === cCode) || (cName && r.customerName === cName);
+    const itemMatch = (iCode && r.itemCode === iCode) || (iName && r.itemName === iName);
+    return custMatch && itemMatch;
+  }) || null;
+}
+
+async function openItemMovementView() {
+  showView("itemMovementView");
+  await renderItemMovementTable();
+  if (navigator.onLine) {
+    syncItemHistoryFromCloud(false).then(() => renderItemMovementTable()).catch(() => {});
+  }
+}
+
+async function renderItemMovementTable() {
+  const tbody = document.getElementById("itemMoveBody");
+  const summaryEl = document.getElementById("itemMoveSummary");
+  const bannerEl = document.getElementById("itemMoveItemCard");
+  if (!tbody) return;
+
+  const [allMoves, itemsMaster] = await Promise.all([
+    getAllMergedItemMovements(),
+    txGetAll("items")
+  ]);
+
+  const q = (document.getElementById("itemMoveSearch")?.value || "").trim().toLowerCase();
+  const filtered = allMoves.filter((r) =>
+    !q ||
+    String(r.itemName || "").toLowerCase().includes(q) ||
+    String(r.itemCode || "").toLowerCase().includes(q) ||
+    String(r.customerName || "").toLowerCase().includes(q) ||
+    String(r.customerCode || "").toLowerCase().includes(q) ||
+    String(r.docId || "").toLowerCase().includes(q)
+  );
+
+  // إظهار ملخص سعر الصنف إذا كان البحث يطابق صنفاً محدداً
+  const matchedItem = q ? itemsMaster.find((it) => String(it.code).toLowerCase() === q || String(it.name || "").toLowerCase().includes(q)) : null;
+  if (bannerEl) {
+    if (matchedItem) {
+      const salesOnly = filtered.filter((r) => r.docType === "sale" && (String(r.itemCode) === String(matchedItem.code) || r.itemName === matchedItem.name));
+      const lastSale = salesOnly[0];
+      const totalSoldQty = salesOnly.reduce((s, r) => s + Number(r.qty || 0), 0);
+      bannerEl.innerHTML = `
+        <span>الصنف: <strong>${matchedItem.name} (${matchedItem.code})</strong></span>
+        <span>الرصيد المتاح: <strong>${Number(matchedItem.stock || 0)}</strong></span>
+        <span>آخر سعر بيع: <strong>${lastSale ? Number(lastSale.price).toFixed(2) : (Number(matchedItem.price || 0) ? Number(matchedItem.price).toFixed(2) : "-")}</strong></span>
+        <span>إجمالي الكمية المباعة في السجل: <strong>${totalSoldQty}</strong></span>
+      `;
+      bannerEl.classList.remove("hidden");
+    } else {
+      bannerEl.classList.add("hidden");
+    }
+  }
+
+  if (summaryEl) {
+    summaryEl.textContent = `عدد الحركات المعروضة: ${filtered.length} من إجمالي ${allMoves.length}`;
+  }
+
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:#64748b;">لا توجد حركات مطابقة للبحث</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = filtered.slice(0, 200).map((r) => `
+    <tr>
+      <td>${r.dateLabel || r.isoDate}</td>
+      <td><strong>${r.docId}</strong></td>
+      <td>${r.docType === "return" ? '<span style="color:#dc2626;font-weight:700;">مرتجع</span>' : '<span style="color:#16a34a;font-weight:700;">مبيعات</span>'}</td>
+      <td>${r.customerName} <span style="font-size:11px;color:#64748b;">(${r.customerCode})</span></td>
+      <td><strong>${r.itemName}</strong> <span style="font-size:11px;color:#64748b;">(${r.itemCode})</span></td>
+      <td><strong>${r.qty}</strong></td>
+      <td><strong>${Number(r.price).toFixed(2)}</strong></td>
+      <td>${Number(r.total).toFixed(2)}</td>
+    </tr>
+  `).join("");
 }
