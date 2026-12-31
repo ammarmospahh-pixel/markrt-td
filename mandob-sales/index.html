@@ -6,10 +6,10 @@
   <meta name="theme-color" content="#0b1120" />
   <title>نظام المندوب الاحترافي</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=17" />
   <script defer src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
-  <script defer src="app.js"></script>
+  <script defer src="app.js?v=17"></script>
 </head>
 <body>
   <header class="topbar">
@@ -89,20 +89,15 @@
             <span class="btn-title">جرد عهدة المندوب</span>
             <span class="btn-desc">مطابقة المنصرف من المخزن والمباع والمتبقي بالسيارة</span>
           </button>
+
+          <button type="button" class="home-btn card-customers" onclick="openCustomersView()">
+            <span class="icon-wrap">👥</span>
+            <span class="btn-title">بيانات العملاء وحسابات اليوم</span>
+            <span class="btn-desc">بحث، الحساب السابق الثابت، آخر حساب، وطباعة فواتير العميل</span>
+          </button>
         </div>
 
-        <div class="card home-customers-section" style="margin-top:16px;">
-          <div class="home-cust-header">
-            <div>
-              <h2 style="margin:0 0 4px;">👥 بيانات العملاء وحسابات اليوم</h2>
-              <span id="homeCustomersCount" style="font-size:12.5px;color:#475569;font-weight:700;">جاري التحميل...</span>
-            </div>
-            <div class="home-cust-search-wrap">
-              <input id="homeCustomerSearch" type="text" autocomplete="off" placeholder="🔍 ابحث باسم العميل أو الكود أو الهاتف..." oninput="renderHomeCustomersCards()" />
-            </div>
-          </div>
-          <div id="homeCustomersGrid" class="home-cust-grid"></div>
-        </div>
+
       </section>
 
       <section id="statementView" class="view">
@@ -367,6 +362,27 @@
           </div>
         </form>
       </section>
+    
+      <section id="customersView" class="view">
+        <div class="doc-topbar">
+          <button type="button" class="btn btn-outline" onclick="showView('homeView')">← رجوع للرئيسية</button>
+          <h2>👥 بيانات العملاء وحسابات اليوم</h2>
+        </div>
+
+        <div class="card home-customers-section">
+          <div class="home-cust-header">
+            <div>
+              <h3 style="margin:0 0 4px;">قائمة العملاء</h3>
+              <span id="homeCustomersCount" style="font-size:12.5px;color:#475569;font-weight:700;">جاري التحميل...</span>
+            </div>
+            <div class="home-cust-search-wrap">
+              <input id="homeCustomerSearch" type="text" autocomplete="off" placeholder="🔍 ابحث باسم العميل أو الكود أو الهاتف..." oninput="renderHomeCustomersCards()" />
+            </div>
+          </div>
+          <div id="homeCustomersGrid" class="home-cust-grid"></div>
+        </div>
+      </section>
+
     </main>
   </div>
 

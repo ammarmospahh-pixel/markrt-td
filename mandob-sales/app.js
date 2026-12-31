@@ -213,6 +213,15 @@ async function initApp() {
   await refreshDatalists();
   await refreshSidebarAndCounters();
   await renderHomeCustomersCards();
+
+  // إذا كانت قاعدة البيانات المحلية خالية من العملاء والإنترنت متصل، نسحب البيانات تلقائياً
+  const curCusts = await txGetAll("customers");
+  if (!curCusts.length && navigator.onLine && cfg.scriptUrl && cfg.secret) {
+    try {
+      await downloadMasterData();
+      await renderHomeCustomersCards();
+    } catch (_) {}
+  }
 }
 
 function updateNetStatus() {
@@ -1461,8 +1470,9 @@ async function renderHomeCustomersCards() {
     txGetAll("payments")
   ]);
 
+  const validCustomers = customers.filter((c) => String(c.code || "").trim() || String(c.name || "").trim());
   const q = (document.getElementById("homeCustomerSearch")?.value || "").trim().toLowerCase();
-  const filtered = customers.filter((c) =>
+  const filtered = validCustomers.filter((c) =>
     !q ||
     String(c.name || "").toLowerCase().includes(q) ||
     String(c.code || "").toLowerCase().includes(q) ||
@@ -1471,7 +1481,7 @@ async function renderHomeCustomersCards() {
   );
 
   if (countEl) {
-    countEl.textContent = `إجمالي العملاء: ${customers.length} | المعروض: ${filtered.length}`;
+    countEl.textContent = `إجمالي العملاء: ${validCustomers.length} | المعروض: ${filtered.length}`;
   }
 
   if (!filtered.length) {
@@ -1690,4 +1700,9 @@ async function printCustomerTodayDocsThermal(customerCode) {
   } catch (err) {
     alert(err.message || "تعذر طباعة فواتير العميل بالبرنتر");
   }
+}
+
+async function openCustomersView() {
+  showView("customersView");
+  await renderHomeCustomersCards();
 }

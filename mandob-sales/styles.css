@@ -497,3 +497,5 @@ html, body {
     grid-template-columns: 1fr;
   }
 }
+
+.home-btn.card-customers { border-top: 4px solid #0284c7; }
