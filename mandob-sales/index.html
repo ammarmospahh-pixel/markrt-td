@@ -6,10 +6,10 @@
   <meta name="theme-color" content="#0b1120" />
   <title>نظام المندوب الاحترافي</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css?v=19-1" />
+  <link rel="stylesheet" href="styles.css?v=19" />
   <script defer src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
-  <script defer src="app.js?v=19-1"></script>
+  <script defer src="app.js?v=19"></script>
 </head>
 <body>
   <header class="topbar">
@@ -250,18 +250,26 @@
 
         <div class="card">
           <h3 class="card-subtitle">إضافة أصناف الفاتورة</h3>
-          <div class="item-entry-stack">
-            <div class="item-entry-search">
-              <label>1) حدد الصنف ثم أضفه للقائمة (وبعد الإضافة اكتب الكمية والسعر داخل الجدول)</label>
-              <div class="search-dd-row">
-                <div class="search-dd-wrap" style="flex:1 1 auto;">
-                  <input id="itemSearch" type="text" autocomplete="off" placeholder="ابحث بالكود أو اسم الصنف..." oninput="filterItemDropdown()" onfocus="filterItemDropdown()" onchange="onItemSearchPreview()" />
-                  <div id="itemDropdown" class="search-dd-list hidden"></div>
-                </div>
-                <button type="button" class="btn btn-primary" onclick="addSelectedItemToList()">+ إضافة للقائمة</button>
+          <div class="grid-4">
+            <div>
+              <label>الصنف (كود أو اسم)</label>
+              <div class="search-dd-wrap">
+                <input id="itemSearch" type="text" autocomplete="off" placeholder="ابحث بالكود أو اسم الصنف..." oninput="filterItemDropdown()" onfocus="filterItemDropdown()" onchange="onItemSearchPreview()" />
+                <div id="itemDropdown" class="search-dd-list hidden"></div>
               </div>
               <div id="itemStockHint" class="hint-text"></div>
               <div id="customerLastItemHint" class="last-item-hint hidden"></div>
+            </div>
+            <div>
+              <label>الكمية (قطعة)</label>
+              <input id="itemQty" type="number" min="1" step="1" value="1" />
+            </div>
+            <div>
+              <label>السعر (للوحدة)</label>
+              <input id="itemPrice" type="number" min="0" step="0.01" value="0" />
+            </div>
+            <div>
+              <button type="button" class="btn btn-primary full-w" onclick="addOrUpdateLineItem()">+ إضافة / تحديث</button>
             </div>
           </div>
 
