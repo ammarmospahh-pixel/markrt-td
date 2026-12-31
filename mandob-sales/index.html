@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0b1120" />
+  <title>نظام المندوب الاحترافي</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="styles.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-group">
+      <div class="brand-title">📦 المندوب برو</div>
+      <span id="repUserBadge" class="badge badge-online">المندوب: -</span>
+      <span id="netStatus" class="badge badge-offline">غير متصل</span>
+      <span class="chip">فواتير: <strong id="invCount">0</strong></span>
+      <span class="chip">سداد: <strong id="payCount">0</strong></span>
+    </div>
+
+    <div class="topbar-group topbar-actions">
+      <button type="button" class="btn btn-download btn-sm" onclick="downloadMasterData()">⬇️ تحميل البيانات</button>
+      <button type="button" class="btn btn-upload btn-sm" onclick="uploadAndArchiveData()">⬆️ رفع البيانات</button>
+      <button type="button" class="btn btn-outline-light btn-sm" onclick="openRepReconcileView()">⚖️ جرد عهدة المندوب</button>
+      <button type="button" id="settingsTopBtn" class="btn btn-settings btn-sm" onclick="showView('settingsView')">⚙️ إعداد النظام</button>
+      <button type="button" id="pairPrinterBtn" class="btn btn-outline-light btn-sm" onclick="pairPrinter()">
+        <span id="printerDot" class="dot dot-off"></span>
+        <span id="printerLabel">اقتران البرنتر</span>
+      </button>
+      <button type="button" class="btn btn-reset btn-sm" onclick="logoutUnified()">خروج</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <span class="sidebar-title">حركات اليوم (فواتير / مرتجع / سداد)</span>
+        <span class="sidebar-sub">اضغط على الاسم للتعديل أو الحذف</span>
+      </div>
+      <ul id="invoiceCustomersList" class="inv-list"></ul>
+    </aside>
+
+    <main class="main-content">
+      <section id="homeView" class="view active">
+        <div class="hero-card">
+          <div>
+            <h1>لوحة تحكم المندوب</h1>
+            <p id="homeDateLabel" class="hero-date"></p>
+          </div>
+          <div class="hero-badge">تخزين محلي IndexedDB + مزامنة مع المخزن</div>
+        </div>
+
+        <div class="home-grid">
+          <button type="button" class="home-btn card-sales" onclick="showView('salesView')">
+            <span class="icon-wrap">🧾</span>
+            <span class="btn-title">شاشة المبيعات</span>
+            <span class="btn-desc">إصدار فاتورة جديدة وحساب الرصيد</span>
+          </button>
+
+          <button type="button" class="home-btn card-payment" onclick="showView('paymentView')">
+            <span class="icon-wrap">💰</span>
+            <span class="btn-title">سداد عميل</span>
+            <span class="btn-desc">تحصيل نقدي أو بنكي وخصم من الرصيد</span>
+          </button>
+
+          <button type="button" class="home-btn card-return" onclick="showView('returnView')">
+            <span class="icon-wrap">↩️</span>
+            <span class="btn-title">مرتجع عميل</span>
+            <span class="btn-desc">إرجاع أصناف وتعديل المخزن والحساب</span>
+          </button>
+
+          <button type="button" class="home-btn card-cash" onclick="openCashBankModal()">
+            <span class="icon-wrap">🏦</span>
+            <span class="btn-title">نقدي وبنكي</span>
+            <span class="btn-desc">متابعة السيولة المحصلة اليوم</span>
+          </button>
+
+          <button type="button" class="home-btn card-statement" onclick="openStatementView()">
+            <span class="icon-wrap">📊</span>
+            <span class="btn-title">كشف حساب ومعاملات اليوم</span>
+            <span class="btn-desc">كشف عميل أو معاملات اليوم مرتبة وطباعة وتصدير Excel</span>
+          </button>
+
+          <button type="button" class="home-btn card-reconcile" onclick="openRepReconcileView()">
+            <span class="icon-wrap">⚖️</span>
+            <span class="btn-title">جرد عهدة المندوب</span>
+            <span class="btn-desc">مطابقة المنصرف من المخزن والمباع والمتبقي بالسيارة</span>
+          </button>
+        </div>
+      </section>
+
+      <section id="statementView" class="view">
+        <div class="view-header">
+          <h2>كشف حساب ومعاملات اليوم</h2>
+          <div class="actions-row" style="margin-top:0;">
+            <button type="button" class="btn btn-dark" onclick="printStatementReport()">🖨️ طباعة كشف الحساب</button>
+            <button type="button" class="btn btn-primary" onclick="exportStatementA4PDF()">📄 PDF احترافي (A4)</button>
+            <button type="button" class="btn btn-success" onclick="exportStatementExcelCSV()">📥 تصدير Excel (تفصيلي بالبنود)</button>
+            <button type="button" class="btn btn-outline" onclick="showView('homeView')">رجوع للرئيسية</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="grid-3">
+            <div>
+              <label>نوع العرض</label>
+              <select id="stmtMode" class="select-input" onchange="renderStatement()">
+                <option value="all_today">كل معاملات اليوم (مرتبة بالعميل ثم التاريخ)</option>
+                <option value="by_customer">كشف حساب عميل معين</option>
+              </select>
+            </div>
+            <div>
+              <label>اختر العميل (لكشف الحساب)</label>
+              <input id="stmtCustomerSearch" type="text" list="customersDatalist" placeholder="اكتب كود أو اسم العميل..." onchange="renderStatement()" />
+            </div>
+            <div class="meta-pill">
+              <span class="meta-lbl">الرصيد الختامي الظاهر</span>
+              <strong id="stmtFinalBalance">0.00</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>العميل</th>
+                  <th>النوع</th>
+                  <th>تفاصيل البنود</th>
+                  <th>الصافي</th>
+                  <th>نقدي</th>
+                  <th>بنكي</th>
+                  <th>الرصيد بعد الحركة</th>
+                </tr>
+              </thead>
+              <tbody id="statementBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+
+      <section id="reconcileView" class="view">
+        <div class="view-header">
+          <h2>⚖️ جرد عهدة المندوب ومطابقة المخزن</h2>
+          <div class="actions-row" style="margin-top:0;">
+            <button type="button" class="btn btn-primary" onclick="loadRepReconciliation()">🔄 تحديث ومطابقة الجرد</button>
+            <button type="button" class="btn btn-success" onclick="saveRepReconciliation()">💾 حفظ الجرد في الشيت</button>
+            <button type="button" class="btn btn-dark" onclick="printReconcileReport()">🖨️ طباعة محضر الجرد</button>
+            <button type="button" class="btn btn-primary" onclick="exportReconcileA4PDF()">📄 PDF احترافي (A4)</button>
+            <button type="button" class="btn btn-outline" onclick="showView('homeView')">رجوع للرئيسية</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="grid-3">
+            <div>
+              <label>تاريخ الجرد</label>
+              <input id="repRecDate" type="date" onchange="loadRepReconciliation()" />
+            </div>
+            <div>
+              <label>مصدر البيانات</label>
+              <select id="repRecSource" class="select-input" onchange="loadRepReconciliation()">
+                <option value="auto">تلقائي (شيت المخزن + حركات المندوب المحلية والسحابية)</option>
+                <option value="local">محلي فقط (من داتا المندوب المحملة على الجهاز)</option>
+              </select>
+            </div>
+            <div class="meta-pill highlight-pill">
+              <span class="meta-lbl">حالة الجرد</span>
+              <strong id="repRecStatus">جاهز للمطابقة</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>الكود</th>
+                  <th>اسم الصنف</th>
+                  <th>المنصرف / الرصيد المحمل (+)</th>
+                  <th>مباع اليوم (-)</th>
+                  <th>مرتجع اليوم (+)</th>
+                  <th>المفترض بالسيارة</th>
+                  <th>الجرد الفعلي بالسيارة</th>
+                  <th>الفرق</th>
+                  <th>الحالة</th>
+                </tr>
+              </thead>
+              <tbody id="repRecBody">
+                <tr><td colspan="9">اضغط «تحديث ومطابقة الجرد» لعرض الأصناف</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="docView" class="view">
+        <div class="view-header">
+          <h2 id="docTitle">شاشة المبيعات</h2>
+          <button type="button" class="btn btn-outline" onclick="backToHomeAndReset()">رجوع للرئيسية</button>
+        </div>
+
+        <div class="card doc-meta-grid">
+          <div class="meta-pill">
+            <span class="meta-lbl">التاريخ اليومي</span>
+            <strong id="docFixedDate"></strong>
+          </div>
+          <div class="meta-pill highlight-pill">
+            <span class="meta-lbl">الرصيد السابق الحالي للعميل</span>
+            <strong id="docPrevBalance">0.00</strong>
+          </div>
+          <div class="meta-pill">
+            <span class="meta-lbl">الرصيد المتوقع بعد العملية</span>
+            <strong id="docExpectedBalance">0.00</strong>
+          </div>
+        </div>
+
+        <div class="card">
+          <label>اختيار العميل (بالكود أو الاسم - من الداتا فقط)</label>
+          <input id="docCustomerSearch" type="text" list="customersDatalist" placeholder="اكتب كود أو اسم العميل..." onchange="onDocCustomerSelect()" />
+          <datalist id="customersDatalist"></datalist>
+          <div id="docCustomerInfo" class="customer-chip-info"></div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-subtitle">إضافة أصناف الفاتورة</h3>
+          <div class="grid-4">
+            <div>
+              <label>الصنف (كود أو اسم)</label>
+              <input id="itemSearch" type="text" list="itemsDatalist" placeholder="ابحث بالكود أو اسم الصنف..." onchange="onItemSearchPreview()" />
+              <datalist id="itemsDatalist"></datalist>
+              <div id="itemStockHint" class="hint-text"></div>
+            </div>
+            <div>
+              <label>الكمية (قطعة)</label>
+              <input id="itemQty" type="number" min="1" step="1" value="1" />
+            </div>
+            <div>
+              <label>السعر (للوحدة)</label>
+              <input id="itemPrice" type="number" min="0" step="0.01" value="0" />
+            </div>
+            <div>
+              <button type="button" class="btn btn-primary full-w" onclick="addOrUpdateLineItem()">+ إضافة / تحديث</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>الكود</th>
+                  <th>اسم الصنف</th>
+                  <th>الكمية</th>
+                  <th>السعر</th>
+                  <th>الإجمالي</th>
+                  <th>تحكم</th>
+                </tr>
+              </thead>
+              <tbody id="docLinesBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="grid-3">
+            <div>
+              <label>خصم نقدي (ج.م)</label>
+              <input id="discCash" type="number" min="0" step="0.01" value="0" oninput="recalcDoc()" />
+            </div>
+            <div>
+              <label>خصم نسبة (%)</label>
+              <input id="discPct" type="number" min="0" max="100" step="0.1" value="0" oninput="recalcDoc()" />
+            </div>
+            <div class="totals-box">
+              <div class="tot-row"><span>الإجمالي قبل الخصم:</span> <strong id="subTotalLbl">0.00</strong></div>
+              <div class="tot-row"><span>قيمة الخصم:</span> <strong id="discValueLbl">0.00</strong></div>
+              <div class="tot-row grand"><span>الصافي النهائي:</span> <strong id="netTotalLbl">0.00</strong></div>
+            </div>
+          </div>
+          <div class="actions-row">
+            <button type="button" class="btn btn-success btn-lg" onclick="openSaveDocModal()">💾 حفظ الفاتورة</button>
+            <button type="button" class="btn btn-outline" onclick="resetDocForm()">تصفير الشاشة</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="paymentView" class="view">
+        <div class="view-header">
+          <h2>سداد عميل</h2>
+          <button type="button" class="btn btn-outline" onclick="backToHomeAndReset()">رجوع للرئيسية</button>
+        </div>
+        <div class="card">
+          <label>العميل (كود أو اسم - من الداتا فقط)</label>
+          <input id="payCustomerSearch" type="text" list="customersDatalist" placeholder="ابحث عن العميل..." onchange="onPayCustomerSelect()" />
+          <div class="grid-3 mt">
+            <div>
+              <label>الحساب السابق الحالي (محدّث)</label>
+              <input id="payPrevBalance" type="text" readonly class="readonly-highlight" />
+            </div>
+            <div>
+              <label>سداد نقدي</label>
+              <input id="payCash" type="number" min="0" step="0.01" value="0" oninput="recalcPayment()" />
+            </div>
+            <div>
+              <label>سداد تحويل بنكي</label>
+              <input id="payBank" type="number" min="0" step="0.01" value="0" oninput="recalcPayment()" />
+            </div>
+          </div>
+          <div class="mt">
+            <label>ملاحظة</label>
+            <input id="payNote" type="text" placeholder="أدخل ملاحظة السداد..." />
+          </div>
+          <div class="totals-box mt">
+            <div class="tot-row grand"><span>المتبقي على العميل بعد السداد:</span> <strong id="payRemaining">0.00</strong></div>
+          </div>
+          <div class="actions-row">
+            <button type="button" class="btn btn-success btn-lg" onclick="savePayment()">💾 حفظ السداد</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="settingsView" class="view">
+        <div class="view-header">
+          <h2>إعدادات النظام</h2>
+          <button type="button" class="btn btn-outline" onclick="showView('homeView')">رجوع للرئيسية</button>
+        </div>
+        <form id="settingsForm" class="card" onsubmit="saveSettings(event)">
+          <label>رابط Google Apps Script الموحد</label>
+          <input id="cfgScriptUrl" type="url" required placeholder="https://script.google.com/macros/s/.../exec" />
+
+          <label>كلمة سر جوجل اسكربت الشيت (SECRET_KEY)</label>
+          <input id="cfgSecret" type="password" required />
+
+          <div class="actions-row">
+            <button type="submit" class="btn btn-primary btn-lg">حفظ الإعدادات</button>
+            <button type="button" class="btn btn-danger" onclick="openResetModal()">ريسيت البيانات المحلية</button>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <div id="saveDocModal" class="modal hidden">
+    <div class="modal-card">
+      <h3>تأكيد السداد وحفظ الفاتورة</h3>
+      <div class="modal-summary">
+        <div><span>الحساب السابق الحالي:</span> <strong id="modalPrevBal">0.00</strong></div>
+        <div><span>صافي العملية الحالية:</span> <strong id="modalNetTotal">0.00</strong></div>
+        <div class="modal-total-line"><span>الإجمالي المطلوب:</span> <strong id="modalGrandDue">0.00</strong></div>
+      </div>
+      <div class="grid-2 mt">
+        <div>
+          <label>سداد نقدي</label>
+          <input id="docPayCash" type="number" min="0" step="0.01" value="0" oninput="recalcModalDue()" />
+        </div>
+        <div>
+          <label>سداد تحويل بنكي</label>
+          <input id="docPayBank" type="number" min="0" step="0.01" value="0" oninput="recalcModalDue()" />
+        </div>
+      </div>
+      <div class="modal-after-pay">
+        المتبقي بعد السداد: <strong id="modalAfterPayRem">0.00</strong>
+      </div>
+      <div class="actions-row">
+        <button type="button" class="btn btn-success full-w" onclick="confirmSaveDoc()">تأكيد وحفظ نهائي</button>
+        <button type="button" class="btn btn-outline full-w" onclick="closeModal('saveDocModal')">إلغاء</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="exportModal" class="modal hidden">
+    <div class="modal-card">
+      <h3>تم الحفظ بنجاح — اختر طريقة الإخراج</h3>
+      <div class="actions-col">
+        <button type="button" class="btn btn-success btn-lg" onclick="exportWhatsAppPNG()">📲 إرسال صورة PNG للواتس</button>
+        <button type="button" class="btn btn-primary btn-lg" onclick="exportA4PDF()">📄 تحميل PDF احترافي (A4)</button>
+        <button type="button" class="btn btn-outline" onclick="exportPDF()">تحميل إيصال حراري PDF (80mm)</button>
+        <button type="button" class="btn btn-dark btn-lg" onclick="printThermal80mm()">🖨️ طباعة مباشرة Xprinter P328 (80mm)</button>
+        <button type="button" class="btn btn-warning btn-lg" onclick="printThermalViaRawBT()">⚡ طباعة فورية عبر RawBT (بدون قائمة)</button>
+        <button type="button" class="btn btn-outline" onclick="printThermalSystemDialog()">قائمة طباعة المتصفح / PDF</button>
+        <button type="button" class="btn btn-outline" onclick="finishAndClearExport()">إغلاق والبدء في عملية جديدة</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="cashBankModal" class="modal hidden">
+    <div class="modal-card">
+      <h3>ملخص الخزينة والبنك اليوم</h3>
+      <div class="modal-summary">
+        <div><span>💵 إجمالي النقدي باليد:</span> <strong id="totalCashLbl">0.00</strong></div>
+        <div><span>🏦 إجمالي التحويل البنكي:</span> <strong id="totalBankLbl">0.00</strong></div>
+        <div class="modal-total-line"><span>الإجمالي الكلي المحصل:</span> <strong id="totalBothLbl">0.00</strong></div>
+      </div>
+      <button type="button" class="btn btn-primary full-w mt" onclick="closeModal('cashBankModal')">إغلاق</button>
+    </div>
+  </div>
+
+  <div id="printArea" class="print-area"></div>
+  <div id="printReportArea" class="print-report-area" style="display:none;"></div>
+</body>
+</html>

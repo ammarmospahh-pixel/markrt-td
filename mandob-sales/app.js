@@ -1,0 +1,1218 @@
+const DB_NAME = "MandobOfflineDB_Unified";
+const DB_VERSION = 1;
+const STORES = ["customers", "items", "invoices", "returns", "payments", "settings"];
+let db = null;
+let useMemFallback = false;
+const memStore = Object.fromEntries(STORES.map((s) => [s, new Map()]));
+
+let currentDocType = "sale";
+let editingDocId = null;
+let currentLines = [];
+let selectedCustomer = null;
+let lastSavedRecord = null;
+let printerDevice = null;
+
+function getUnifiedSession() {
+  try { return JSON.parse(localStorage.getItem("unified_session") || "null"); } catch (_) { return null; }
+}
+
+function logoutUnified() {
+  localStorage.removeItem("unified_session");
+  window.location.href = "../index.html";
+}
+
+function openDB() {
+  return new Promise((resolve) => {
+    if (!("indexedDB" in window)) {
+      useMemFallback = true;
+      resolve(null);
+      return;
+    }
+    try {
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = (e) => {
+        const d = e.target.result;
+        STORES.forEach((store) => {
+          if (!d.objectStoreNames.contains(store)) d.createObjectStore(store, { keyPath: "id" });
+        });
+      };
+      req.onsuccess = () => { db = req.result; resolve(db); };
+      req.onerror = () => { useMemFallback = true; resolve(null); };
+      req.onblocked = () => { useMemFallback = true; resolve(null); };
+    } catch (_) {
+      useMemFallback = true;
+      resolve(null);
+    }
+  });
+}
+
+function txGetAll(store) {
+  if (useMemFallback || !db) return Promise.resolve(Array.from(memStore[store].values()));
+  return new Promise((resolve) => {
+    try {
+      const t = db.transaction(store, "readonly").objectStore(store).getAll();
+      t.onsuccess = () => resolve(t.result || []);
+      t.onerror = () => resolve(Array.from(memStore[store].values()));
+    } catch (_) { resolve(Array.from(memStore[store].values())); }
+  });
+}
+
+function txPut(store, v) {
+  memStore[store].set(String(v.id), v);
+  if (useMemFallback || !db) return Promise.resolve();
+  return new Promise((resolve) => {
+    try {
+      const t = db.transaction(store, "readwrite").objectStore(store).put(v);
+      t.onsuccess = () => resolve();
+      t.onerror = () => resolve();
+    } catch (_) { resolve(); }
+  });
+}
+
+function txDelete(store, id) {
+  memStore[store].delete(String(id));
+  if (useMemFallback || !db) return Promise.resolve();
+  return new Promise((resolve) => {
+    try {
+      const t = db.transaction(store, "readwrite").objectStore(store).delete(id);
+      t.onsuccess = () => resolve();
+      t.onerror = () => resolve();
+    } catch (_) { resolve(); }
+  });
+}
+
+function txClear(store) {
+  memStore[store].clear();
+  if (useMemFallback || !db) return Promise.resolve();
+  return new Promise((resolve) => {
+    try {
+      const t = db.transaction(store, "readwrite").objectStore(store).clear();
+      t.onsuccess = () => resolve();
+      t.onerror = () => resolve();
+    } catch (_) { resolve(); }
+  });
+}
+
+function todayFixed() {
+  const now = new Date();
+  const days = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
+  return `${days[now.getDay()]} - ${now.toISOString().slice(0, 10)}`;
+}
+function todayISO() { return new Date().toISOString().slice(0, 10); }
+
+async function getActiveConfig() {
+  const saved = (await txGetAll("settings")).find((s) => s.id === "config");
+  const sess = getUnifiedSession();
+  return {
+    scriptUrl: saved?.scriptUrl || sess?.scriptUrl || "",
+    secret: saved?.secret || sess?.secret || ""
+  };
+}
+
+async function getCustomerLiveBalance(customerCode, excludeDocId = null) {
+  const customers = await txGetAll("customers");
+  const cust = customers.find((c) => String(c.code) === String(customerCode));
+  if (!cust) return 0;
+  let balance = Number(cust.prevBalance || 0);
+  const [invoices, returns, payments] = await Promise.all([txGetAll("invoices"), txGetAll("returns"), txGetAll("payments")]);
+  invoices.forEach((inv) => { if (inv.id !== excludeDocId && String(inv.customer?.code) === String(customerCode)) balance += Number(inv.net || 0) - (Number(inv.payCash || 0) + Number(inv.payBank || 0)); });
+  returns.forEach((ret) => { if (ret.id !== excludeDocId && String(ret.customer?.code) === String(customerCode)) balance -= Number(ret.net || 0) - (Number(ret.payCash || 0) + Number(ret.payBank || 0)); });
+  payments.forEach((pay) => { if (pay.id !== excludeDocId && String(pay.customer?.code) === String(customerCode)) balance -= (Number(pay.payCash || 0) + Number(pay.payBank || 0)); });
+  return balance;
+}
+
+async function getItemLiveStock(itemCode, excludeDocId = null) {
+  const items = await txGetAll("items");
+  const item = items.find((i) => String(i.code) === String(itemCode));
+  if (!item) return 0;
+  let stock = Number(item.stock || 0);
+  const [invoices, returns] = await Promise.all([txGetAll("invoices"), txGetAll("returns")]);
+  invoices.forEach((inv) => { if (inv.id !== excludeDocId) (inv.lines || []).forEach((l) => { if (String(l.code) === String(itemCode)) stock -= Number(l.qty || 0); }); });
+  returns.forEach((ret) => { if (ret.id !== excludeDocId) (ret.lines || []).forEach((l) => { if (String(l.code) === String(itemCode)) stock += Number(l.qty || 0); }); });
+  return stock;
+}
+
+async function initApp() {
+  const sess = getUnifiedSession();
+  if (!sess) {
+    alert("يرجى تسجيل الدخول برقم ID من الصفحة الرئيسية.");
+    window.location.href = "../index.html";
+    return;
+  }
+  if (sess.role !== "مندوب") {
+    alert("هذا الحساب مخصص لـ (" + sess.role + ") وليس للمندوب.");
+    window.location.href = "../index.html";
+    return;
+  }
+  const badge = document.getElementById("repUserBadge");
+  if (badge) badge.textContent = `المندوب: ${sess.name} (${sess.id})`;
+
+  await openDB();
+  if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+  updateNetStatus();
+  window.addEventListener("online", updateNetStatus);
+  window.addEventListener("offline", updateNetStatus);
+  document.getElementById("homeDateLabel").textContent = todayFixed();
+  document.getElementById("docFixedDate").textContent = todayFixed();
+
+  const cfg = await getActiveConfig();
+  document.getElementById("cfgScriptUrl").value = cfg.scriptUrl;
+  document.getElementById("cfgSecret").value = cfg.secret;
+
+  await refreshDatalists();
+  await refreshSidebarAndCounters();
+}
+
+function updateNetStatus() {
+  const el = document.getElementById("netStatus");
+  if (!el) return;
+  el.textContent = navigator.onLine ? "متصل بالإنترنت" : "غير متصل";
+  el.className = navigator.onLine ? "badge badge-online" : "badge badge-offline";
+}
+
+let printerCharacteristic = null;
+
+function getPrinterPrefs() {
+  try { return JSON.parse(localStorage.getItem("mandob_printer_prefs") || "{}"); } catch (_) { return {}; }
+}
+function savePrinterPrefs(prefs) {
+  const cur = getPrinterPrefs();
+  const next = { ...cur, ...prefs };
+  localStorage.setItem("mandob_printer_prefs", JSON.stringify(next));
+  return next;
+}
+
+async function pairPrinter() {
+  const prefs = getPrinterPrefs();
+  const choice = prompt(
+    "اختر وضع الطباعة المباشرة:\n1 = RawBT (موبايل أندرويد - بدون قائمة برنتر)\n2 = Bluetooth BLE مباشر (Xprinter)\n3 = قائمة نظام التشغيل / PDF (window.print)",
+    prefs.mode === "ble" ? "2" : (prefs.mode === "system" ? "3" : "1")
+  );
+  if (!choice) return;
+  const mode = choice.trim();
+
+  if (mode === "1") {
+    savePrinterPrefs({ mode: "rawbt" });
+    document.getElementById("printerDot").className = "dot dot-on";
+    document.getElementById("printerLabel").textContent = "RawBT مباشر";
+    alert("تم تفعيل الطباعة المباشرة عبر RawBT.");
+    return;
+  }
+
+  if (mode === "2") {
+    // إغلاق أي حوار سابق وبدء طلب البلوتوث فوراً ضمن تفاعل المستخدم
+    if (!navigator.bluetooth) {
+      alert("المتصفح الحالي لا يدعم Web Bluetooth. استخدم Chrome أو Edge عبر HTTPS أو RawBT.");
+      return;
+    }
+    if (location.protocol !== "https:" && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
+      alert("Web Bluetooth يتطلب فتح الصفحة عبر HTTPS أو localhost.");
+      return;
+    }
+    try {
+      printerDevice = await navigator.bluetooth.requestDevice({
+        acceptAllDevices: true,
+        optionalServices: ["000018f0-0000-1000-8000-00805f9b34fb", "49535343-fe7d-4ae5-8fa9-9fafd205e455"]
+      });
+      const server = await printerDevice.gatt.connect();
+      const services = await server.getPrimaryServices();
+      printerCharacteristic = null;
+      for (const svc of services) {
+        const chars = await svc.getCharacteristics();
+        const writable = chars.find((c) => c.properties.write || c.properties.writeWithoutResponse);
+        if (writable) { printerCharacteristic = writable; break; }
+      }
+      savePrinterPrefs({ mode: "ble", deviceName: printerDevice.name || "BLE Printer" });
+      document.getElementById("printerDot").className = "dot dot-on";
+      document.getElementById("printerLabel").textContent = printerDevice.name || "BLE متصل";
+      alert("تم الاتصال بالبرنتر عبر Bluetooth بنجاح.");
+    } catch (err) {
+      alert("تعذر الاتصال المباشر بالـ BLE: " + (err && err.message ? err.message : err) + "\nسيتم استخدام RawBT أو قائمة النظام.");
+    }
+    return;
+  }
+
+  savePrinterPrefs({ mode: "system" });
+  document.getElementById("printerDot").className = "dot dot-on";
+  document.getElementById("printerLabel").textContent = "طباعة النظام";
+}
+
+function buildPlainThermalText(rec) {
+  const titleMap = { sale: "فاتورة مبيعات", return: "اشعار مرتجع عميل", payment: "ايصال استلام نقدية" };
+  const lines = [];
+  lines.push("================================");
+  lines.push(titleMap[rec.type] || "مستند");
+  lines.push("رقم: " + rec.id);
+  lines.push("التاريخ: " + (rec.date || ""));
+  lines.push("المندوب: " + (rec.repName || ""));
+  lines.push("العميل: " + (rec.customer?.name || "-") + " (" + (rec.customer?.code || "") + ")");
+  lines.push("--------------------------------");
+  if (Array.isArray(rec.lines) && rec.lines.length) {
+    lines.push("الصنف | كمية | سعر | اجمالي");
+    rec.lines.forEach((l) => {
+      lines.push(`${l.name} | ${l.qty} | ${Number(l.price).toFixed(2)} | ${Number(l.total).toFixed(2)}`);
+    });
+    lines.push("--------------------------------");
+  }
+  const prev = Number(rec.prevBalance || 0);
+  const net = Number(rec.net || 0);
+  const cash = Number(rec.payCash || 0);
+  const bank = Number(rec.payBank || 0);
+  const finalRem = rec.remaining !== undefined ? Number(rec.remaining) : Number(rec.remainingAfter !== undefined ? rec.remainingAfter : (rec.type === "return" ? prev - net + cash + bank : prev + net - cash - bank));
+  lines.push("الحساب السابق: " + prev.toFixed(2));
+  if (Array.isArray(rec.lines) && rec.lines.length) lines.push("الصافي: " + net.toFixed(2));
+  lines.push("نقدي: " + cash.toFixed(2));
+  lines.push("بنكي: " + bank.toFixed(2));
+  lines.push("المتبقي: " + finalRem.toFixed(2));
+  if (rec.note) lines.push("ملاحظة: " + rec.note);
+  lines.push("================================\n\n");
+  return lines.join("\n");
+}
+
+function sendToRawBT(text) {
+  const b64 = btoa(unescape(encodeURIComponent(text)));
+  window.location.href = "rawbt:base64," + b64;
+}
+
+async function sendToBLE(text) {
+  if (!printerCharacteristic) throw new Error("لا يوجد اتصال BLE نشط");
+  const enc = new TextEncoder();
+  const initCmd = new Uint8Array([0x1b, 0x40, 0x1b, 0x74, 0x16]); // ESC @ + Arabic CP864 attempt
+  const data = enc.encode(text);
+  const cutCmd = new Uint8Array([0x0a, 0x0a, 0x0a]);
+  const full = new Uint8Array(initCmd.length + data.length + cutCmd.length);
+  full.set(initCmd, 0);
+  full.set(data, initCmd.length);
+  full.set(cutCmd, initCmd.length + data.length);
+  const chunkSize = 180;
+  for (let i = 0; i < full.length; i += chunkSize) {
+    const chunk = full.slice(i, i + chunkSize);
+    if (printerCharacteristic.properties.writeWithoutResponse) {
+      await printerCharacteristic.writeValueWithoutResponse(chunk);
+    } else {
+      await printerCharacteristic.writeValue(chunk);
+    }
+  }
+}
+
+function resetDocForm() {
+  editingDocId = null; currentLines = []; selectedCustomer = null;
+  ["docCustomerSearch", "itemSearch"].forEach((id) => { const el = document.getElementById(id); if (el) el.value = ""; });
+  ["docCustomerInfo", "itemStockHint"].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = ""; });
+  document.getElementById("docPrevBalance").textContent = "0.00";
+  document.getElementById("docExpectedBalance").textContent = "0.00";
+  document.getElementById("itemQty").value = 1;
+  document.getElementById("itemPrice").value = 0;
+  document.getElementById("discCash").value = 0;
+  document.getElementById("discPct").value = 0;
+  renderDocLines(); recalcDoc();
+}
+function resetPaymentForm() {
+  selectedCustomer = null;
+  document.getElementById("payCustomerSearch").value = "";
+  document.getElementById("payPrevBalance").value = "";
+  document.getElementById("payCash").value = 0;
+  document.getElementById("payBank").value = 0;
+  document.getElementById("payNote").value = "";
+  document.getElementById("payRemaining").textContent = "0.00";
+}
+function backToHomeAndReset() { resetDocForm(); resetPaymentForm(); showView("homeView"); }
+
+function showView(viewId) {
+  document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
+  if (viewId === "salesView" || viewId === "returnView") {
+    currentDocType = viewId === "returnView" ? "return" : "sale";
+    resetDocForm();
+    document.getElementById("docTitle").textContent = currentDocType === "return" ? "مرتجع عميل" : "شاشة المبيعات";
+    document.getElementById("docView").classList.add("active");
+    return;
+  }
+  if (viewId === "paymentView") resetPaymentForm();
+  document.getElementById(viewId)?.classList.add("active");
+}
+
+async function openStatementView() { showView("statementView"); await renderStatement(); }
+
+async function buildSortedTransactions() {
+  const [invoices, returns, payments] = await Promise.all([txGetAll("invoices"), txGetAll("returns"), txGetAll("payments")]);
+  const rows = [
+    ...invoices.map((r) => ({ ...r, kind: "فاتورة", ts: Number(String(r.id).split("_")[1] || 0) })),
+    ...returns.map((r) => ({ ...r, kind: "مرتجع", ts: Number(String(r.id).split("_")[1] || 0) })),
+    ...payments.map((r) => ({ ...r, kind: "سداد", ts: Number(String(r.id).split("_")[1] || 0) }))
+  ];
+  rows.sort((a, b) => {
+    const cCmp = String(a.customer?.name || "").localeCompare(String(b.customer?.name || ""), "ar");
+    if (cCmp !== 0) return cCmp;
+    const dCmp = String(a.date || "").localeCompare(String(b.date || ""), "ar");
+    if (dCmp !== 0) return dCmp;
+    return a.ts - b.ts;
+  });
+  return rows;
+}
+
+async function renderStatement() {
+  const mode = document.getElementById("stmtMode").value;
+  const custInput = document.getElementById("stmtCustomerSearch").value;
+  const cust = custInput ? await findCustomerByInput(custInput) : null;
+  let rows = await buildSortedTransactions();
+  if (mode === "by_customer") {
+    if (!cust) {
+      document.getElementById("statementBody").innerHTML = `<tr><td colspan="8">اختر عميلاً لعرض كشف الحساب</td></tr>`;
+      document.getElementById("stmtFinalBalance").textContent = "0.00";
+      return;
+    }
+    rows = rows.filter((r) => String(r.customer?.code) === String(cust.code));
+  }
+
+  const runningMap = new Map();
+  const customers = await txGetAll("customers");
+  customers.forEach((c) => runningMap.set(String(c.code), Number(c.prevBalance || 0)));
+
+  const htmlRows = rows.map((r) => {
+    const code = String(r.customer?.code || "");
+    let bal = runningMap.get(code) ?? 0;
+    const net = Number(r.net || 0);
+    const paid = Number(r.payCash || 0) + Number(r.payBank || 0);
+    if (r.type === "sale") bal += net - paid;
+    else if (r.type === "return") bal -= net - paid;
+    else bal -= paid;
+    runningMap.set(code, bal);
+
+    const linesSummary = (r.lines || []).length
+      ? r.lines.map((l) => `${l.name} (${l.qty}×${Number(l.price).toFixed(2)})`).join(" | ")
+      : (r.note || "تحصيل");
+
+    return `<tr><td>${r.date || ""}</td><td>${r.customer?.name || ""}</td><td>${r.kind}</td><td>${linesSummary}</td><td>${net.toFixed(2)}</td><td>${Number(r.payCash || 0).toFixed(2)}</td><td>${Number(r.payBank || 0).toFixed(2)}</td><td><strong>${bal.toFixed(2)}</strong></td></tr>`;
+  });
+
+  document.getElementById("statementBody").innerHTML = htmlRows.join("") || `<tr><td colspan="8">لا توجد معاملات مسجلة</td></tr>`;
+  const finalBal = mode === "by_customer" && cust
+    ? (runningMap.get(String(cust.code)) ?? 0)
+    : Array.from(runningMap.values()).reduce((s, v) => s + v, 0);
+  document.getElementById("stmtFinalBalance").textContent = finalBal.toFixed(2);
+}
+
+async function exportStatementExcelCSV() {
+  const rows = await buildSortedTransactions();
+  if (!rows.length) return alert("لا توجد بيانات لتصديرها");
+  const header = ["Date", "CustomerCode", "CustomerName", "DocType", "DocID", "ItemCode", "ItemName", "Qty", "Price", "LineTotal", "DocNet", "Cash", "Bank", "Note"];
+  const csv = ["\uFEFF" + header.join(",")];
+  rows.forEach((r) => {
+    const c = r.customer || {};
+    if (Array.isArray(r.lines) && r.lines.length) {
+      r.lines.forEach((l) => csv.push([r.date, c.code, c.name, r.kind, r.id, l.code, l.name, l.qty, l.price, l.total, r.net || 0, r.payCash || 0, r.payBank || 0, r.note || ""].map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")));
+    } else {
+      csv.push([r.date, c.code, c.name, r.kind, r.id, "", "", "", "", "", r.net || 0, r.payCash || 0, r.payBank || 0, r.note || ""].map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(","));
+    }
+  });
+  const blob = new Blob([csv.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `statement_details_${todayISO()}.csv`;
+  a.click();
+}
+
+async function refreshDatalists() {
+  const [customers, items] = await Promise.all([txGetAll("customers"), txGetAll("items")]);
+  document.getElementById("customersDatalist").innerHTML = customers.map((c) => `<option value="${c.code} - ${c.name}"></option>`).join("");
+  document.getElementById("itemsDatalist").innerHTML = items.map((i) => `<option value="${i.code} - ${i.name}"></option>`).join("");
+}
+async function findCustomerByInput(val) {
+  const customers = await txGetAll("customers");
+  const q = (val || "").trim().toLowerCase();
+  return customers.find((c) => `${c.code} - ${c.name}`.toLowerCase() === q || String(c.code).toLowerCase() === q || c.name.toLowerCase() === q) || null;
+}
+async function findItemByInput(val) {
+  const items = await txGetAll("items");
+  const q = (val || "").trim().toLowerCase();
+  return items.find((i) => `${i.code} - ${i.name}`.toLowerCase() === q || String(i.code).toLowerCase() === q || i.name.toLowerCase() === q) || null;
+}
+async function onDocCustomerSelect() {
+  const c = await findCustomerByInput(document.getElementById("docCustomerSearch").value);
+  if (!c) { alert("يجب اختيار عميل موجود في الداتا فقط"); selectedCustomer = null; return; }
+  selectedCustomer = c;
+  document.getElementById("docPrevBalance").textContent = (await getCustomerLiveBalance(c.code, editingDocId)).toFixed(2);
+  document.getElementById("docCustomerInfo").textContent = `📞 ${c.phone || "-"} | 📍 ${c.address || "-"}`;
+  recalcDoc();
+}
+async function onItemSearchPreview() {
+  const item = await findItemByInput(document.getElementById("itemSearch").value);
+  const hint = document.getElementById("itemStockHint");
+  if (!item) { hint.textContent = ""; return; }
+  hint.textContent = `المتاح بالمخزن حالياً: ${await getItemLiveStock(item.code, editingDocId)} قطعة`;
+}
+async function addOrUpdateLineItem() {
+  const item = await findItemByInput(document.getElementById("itemSearch").value);
+  if (!item) return alert("يجب اختيار صنف موجود في الداتا فقط");
+  const qty = Number(document.getElementById("itemQty").value || 0);
+  const price = Number(document.getElementById("itemPrice").value || 0);
+  if (qty <= 0) return alert("أدخل كمية صحيحة");
+  const idx = currentLines.findIndex((l) => l.code === item.code);
+  const line = { code: item.code, name: item.name, qty, price, total: qty * price };
+  if (idx >= 0) currentLines[idx] = line; else currentLines.push(line);
+  document.getElementById("itemSearch").value = ""; document.getElementById("itemStockHint").textContent = "";
+  document.getElementById("itemQty").value = 1; document.getElementById("itemPrice").value = 0;
+  renderDocLines(); recalcDoc();
+}
+function renderDocLines() {
+  document.getElementById("docLinesBody").innerHTML = currentLines.map((l, idx) => `
+    <tr><td>${l.code}</td><td>${l.name}</td><td>${l.qty}</td><td>${Number(l.price).toFixed(2)}</td><td><strong>${Number(l.total).toFixed(2)}</strong></td>
+    <td><button type="button" class="btn btn-sm btn-warning" onclick="editLine(${idx})">تعديل</button> <button type="button" class="btn btn-sm btn-danger" onclick="deleteLine(${idx})">حذف</button></td></tr>
+  `).join("");
+}
+function editLine(idx) {
+  const l = currentLines[idx];
+  document.getElementById("itemSearch").value = `${l.code} - ${l.name}`;
+  document.getElementById("itemQty").value = l.qty; document.getElementById("itemPrice").value = l.price;
+  onItemSearchPreview();
+}
+function deleteLine(idx) { currentLines.splice(idx, 1); renderDocLines(); recalcDoc(); }
+function calcDocTotals() {
+  const sub = currentLines.reduce((s, l) => s + l.total, 0);
+  const discCash = Number(document.getElementById("discCash").value || 0);
+  const discPct = Number(document.getElementById("discPct").value || 0);
+  const afterCash = Math.max(0, sub - discCash);
+  const net = Math.max(0, afterCash - (afterCash * discPct) / 100);
+  return { sub, discCash, discPct, discValue: sub - net, net };
+}
+function recalcDoc() {
+  const { sub, discValue, net } = calcDocTotals();
+  document.getElementById("subTotalLbl").textContent = sub.toFixed(2);
+  document.getElementById("discValueLbl").textContent = discValue.toFixed(2);
+  document.getElementById("netTotalLbl").textContent = net.toFixed(2);
+  const prev = Number(document.getElementById("docPrevBalance").textContent || 0);
+  document.getElementById("docExpectedBalance").textContent = (currentDocType === "return" ? prev - net : prev + net).toFixed(2);
+}
+async function openSaveDocModal() {
+  if (!selectedCustomer) return alert("اختر عميلاً أولاً");
+  if (!currentLines.length) return alert("أضف صنفاً واحداً على الأقل");
+  const livePrev = await getCustomerLiveBalance(selectedCustomer.code, editingDocId);
+  const { net } = calcDocTotals();
+  const grandDue = currentDocType === "return" ? livePrev - net : livePrev + net;
+  document.getElementById("modalPrevBal").textContent = livePrev.toFixed(2);
+  document.getElementById("modalNetTotal").textContent = net.toFixed(2);
+  document.getElementById("modalGrandDue").textContent = grandDue.toFixed(2);
+  document.getElementById("docPayCash").value = 0; document.getElementById("docPayBank").value = 0;
+  recalcModalDue();
+  document.getElementById("saveDocModal").classList.remove("hidden");
+}
+function recalcModalDue() {
+  const grandDue = Number(document.getElementById("modalGrandDue").textContent || 0);
+  const paid = Number(document.getElementById("docPayCash").value || 0) + Number(document.getElementById("docPayBank").value || 0);
+  document.getElementById("modalAfterPayRem").textContent = (currentDocType === "return" ? grandDue + paid : grandDue - paid).toFixed(2);
+}
+async function confirmSaveDoc() {
+  const sess = getUnifiedSession();
+  const totals = calcDocTotals();
+  const payCash = Number(document.getElementById("docPayCash").value || 0);
+  const payBank = Number(document.getElementById("docPayBank").value || 0);
+  const livePrev = await getCustomerLiveBalance(selectedCustomer.code, editingDocId);
+  const remainingAfter = currentDocType === "return" ? livePrev - totals.net + payCash + payBank : livePrev + totals.net - payCash - payBank;
+  const record = { id: editingDocId || `${currentDocType}_${Date.now()}`, type: currentDocType, date: todayFixed(), isoDate: todayISO(), repId: sess?.id || "", repName: sess?.name || "", customer: selectedCustomer, lines: [...currentLines], ...totals, payCash, payBank, prevBalance: livePrev, remainingAfter };
+  await txPut(currentDocType === "return" ? "returns" : "invoices", record);
+  lastSavedRecord = record;
+  resetDocForm(); closeModal("saveDocModal"); await refreshSidebarAndCounters();
+  document.getElementById("exportModal").classList.remove("hidden");
+}
+function finishAndClearExport() { closeModal("exportModal"); resetDocForm(); resetPaymentForm(); }
+async function refreshSidebarAndCounters() {
+  const [invs, rets, pays] = await Promise.all([txGetAll("invoices"), txGetAll("returns"), txGetAll("payments")]);
+  document.getElementById("invCount").textContent = invs.length;
+  document.getElementById("payCount").textContent = pays.length;
+
+  const combined = [
+    ...invs.map((r) => ({ ...r, store: "invoices", label: "فاتورة", amountText: `صافي: ${Number(r.net || 0).toFixed(2)}` })),
+    ...rets.map((r) => ({ ...r, store: "returns", label: "مرتجع", amountText: `مرتجع: ${Number(r.net || 0).toFixed(2)}` })),
+    ...pays.map((r) => ({ ...r, store: "payments", label: "سداد", amountText: `سداد: ${(Number(r.payCash || 0) + Number(r.payBank || 0)).toFixed(2)}` }))
+  ].sort((a, b) => {
+    const ta = Number(String(a.id).split("_")[1] || 0);
+    const tb = Number(String(b.id).split("_")[1] || 0);
+    return tb - ta;
+  });
+
+  document.getElementById("invoiceCustomersList").innerHTML = combined.map((rec) => `
+    <li class="inv-item">
+      <div class="inv-name" onclick="handleDocClick('${rec.store}','${rec.id}')">
+        ${rec.customer?.name || "-"} <span style="font-size:11px;color:#2563eb;">[${rec.label}]</span>
+        <span class="inv-badge">${rec.amountText}</span>
+      </div>
+      <button type="button" class="btn btn-sm btn-dark" onclick="openExportForRecord('${rec.store}','${rec.id}')">طباعة</button>
+    </li>
+  `).join("") || `<li class="inv-item"><div class="inv-badge">لا توجد حركات مسجلة اليوم</div></li>`;
+}
+
+async function handleDocClick(store, id) {
+  const rec = (await txGetAll(store)).find((x) => x.id === id);
+  if (!rec) return;
+
+  if (store === "payments") {
+    if (confirm("هل تريد التعديل على فاتورة السداد؟")) {
+      showView("paymentView");
+      selectedCustomer = rec.customer;
+      document.getElementById("payCustomerSearch").value = `${rec.customer?.code || ""} - ${rec.customer?.name || ""}`;
+      document.getElementById("payPrevBalance").value = (await getCustomerLiveBalance(rec.customer?.code, rec.id)).toFixed(2);
+      document.getElementById("payCash").value = rec.payCash || 0;
+      document.getElementById("payBank").value = rec.payBank || 0;
+      document.getElementById("payNote").value = rec.note || "";
+      recalcPayment();
+      // نحذف القديمة عند الحفظ الجديد أو نسمح بحذفها مباشرة
+      if (confirm("ملاحظة: سيتم استبدال السداد القديم عند الضغط على «حفظ السداد». هل تريد حذف القديم الآن؟")) {
+        await txDelete("payments", id);
+        await refreshSidebarAndCounters();
+      }
+    } else if (confirm("هل تريد حذف فاتورة السداد؟")) {
+      await txDelete("payments", id);
+      await refreshSidebarAndCounters();
+    }
+    return;
+  }
+
+  // invoices أو returns
+  if (confirm("هل تريد التعديل على المستند؟")) {
+    showView(store === "returns" ? "returnView" : "salesView");
+    editingDocId = rec.id;
+    currentDocType = store === "returns" ? "return" : "sale";
+    selectedCustomer = rec.customer;
+    currentLines = [...(rec.lines || [])];
+    document.getElementById("docCustomerSearch").value = `${rec.customer?.code || ""} - ${rec.customer?.name || ""}`;
+    document.getElementById("docPrevBalance").textContent = (await getCustomerLiveBalance(rec.customer?.code, rec.id)).toFixed(2);
+    document.getElementById("discCash").value = rec.discCash || 0;
+    document.getElementById("discPct").value = rec.discPct || 0;
+    renderDocLines();
+    recalcDoc();
+  } else if (confirm("هل تريد حذف المستند؟")) {
+    await txDelete(store, id);
+    await refreshSidebarAndCounters();
+  }
+}
+async function handleInvoiceClick(id) {
+  const inv = (await txGetAll("invoices")).find((x) => x.id === id);
+  if (!inv) return;
+  if (confirm("هل تريد التعديل على الفاتورة؟")) {
+    showView("salesView"); editingDocId = inv.id; currentDocType = "sale"; selectedCustomer = inv.customer; currentLines = [...inv.lines];
+    document.getElementById("docCustomerSearch").value = `${inv.customer.code} - ${inv.customer.name}`;
+    document.getElementById("docPrevBalance").textContent = (await getCustomerLiveBalance(inv.customer.code, inv.id)).toFixed(2);
+    document.getElementById("discCash").value = inv.discCash || 0; document.getElementById("discPct").value = inv.discPct || 0;
+    renderDocLines(); recalcDoc();
+  } else if (confirm("هل تريد حذف الفاتورة؟")) {
+    await txDelete("invoices", id); await refreshSidebarAndCounters();
+  }
+}
+async function openExportForRecord(store, id) {
+  lastSavedRecord = (await txGetAll(store)).find((x) => x.id === id) || null;
+  if (lastSavedRecord) document.getElementById("exportModal").classList.remove("hidden");
+}
+async function onPayCustomerSelect() {
+  const c = await findCustomerByInput(document.getElementById("payCustomerSearch").value);
+  if (!c) return alert("اختر عميلاً موجوداً في الداتا");
+  selectedCustomer = c;
+  document.getElementById("payPrevBalance").value = (await getCustomerLiveBalance(c.code)).toFixed(2);
+  recalcPayment();
+}
+function recalcPayment() {
+  const prev = Number(document.getElementById("payPrevBalance").value || 0);
+  const paid = Number(document.getElementById("payCash").value || 0) + Number(document.getElementById("payBank").value || 0);
+  document.getElementById("payRemaining").textContent = (prev - paid).toFixed(2);
+}
+async function savePayment() {
+  if (!selectedCustomer) return alert("اختر عميلاً");
+  const sess = getUnifiedSession();
+  const prev = await getCustomerLiveBalance(selectedCustomer.code);
+  const cash = Number(document.getElementById("payCash").value || 0);
+  const bank = Number(document.getElementById("payBank").value || 0);
+  if (cash + bank <= 0) return alert("أدخل قيمة السداد النقدي أو البنكي");
+  const rec = { id: `pay_${Date.now()}`, type: "payment", date: todayFixed(), isoDate: todayISO(), repId: sess?.id || "", repName: sess?.name || "", customer: selectedCustomer, prevBalance: prev, payCash: cash, payBank: bank, remaining: prev - (cash + bank), note: document.getElementById("payNote").value || "" };
+  await txPut("payments", rec); lastSavedRecord = rec;
+  resetPaymentForm(); await refreshSidebarAndCounters();
+  document.getElementById("exportModal").classList.remove("hidden");
+}
+async function openCashBankModal() {
+  const [invs, pays, rets] = await Promise.all([txGetAll("invoices"), txGetAll("payments"), txGetAll("returns")]);
+  const cash = [...invs, ...pays].reduce((s, r) => s + Number(r.payCash || 0), 0) - rets.reduce((s, r) => s + Number(r.payCash || 0), 0);
+  const bank = [...invs, ...pays].reduce((s, r) => s + Number(r.payBank || 0), 0) - rets.reduce((s, r) => s + Number(r.payBank || 0), 0);
+  document.getElementById("totalCashLbl").textContent = cash.toFixed(2);
+  document.getElementById("totalBankLbl").textContent = bank.toFixed(2);
+  document.getElementById("totalBothLbl").textContent = (cash + bank).toFixed(2);
+  document.getElementById("cashBankModal").classList.remove("hidden");
+}
+async function saveSettings(e) {
+  e.preventDefault();
+  await txPut("settings", { id: "config", scriptUrl: document.getElementById("cfgScriptUrl").value.trim(), secret: document.getElementById("cfgSecret").value });
+  alert("تم حفظ الإعدادات"); showView("homeView");
+}
+async function downloadMasterData() {
+  const cfg = await getActiveConfig();
+  if (!cfg.scriptUrl) return alert("اضبط رابط السكربت أولاً");
+  try {
+    const sep = cfg.scriptUrl.includes("?") ? "&" : "?";
+    const [cRes, iRes] = await Promise.all([
+      fetch(`${cfg.scriptUrl}${sep}action=customers&secret=${encodeURIComponent(cfg.secret)}`).then((r) => r.json()),
+      fetch(`${cfg.scriptUrl}${sep}action=items&secret=${encodeURIComponent(cfg.secret)}`).then((r) => r.json())
+    ]);
+    await txClear("customers"); await txClear("items");
+    for (const r of (cRes.rows || [])) await txPut("customers", { id: String(r[0]), code: String(r[0]), name: String(r[1] || ""), prevBalance: Number(r[2] || 0), phone: String(r[3] || ""), address: String(r[4] || "") });
+    for (const r of (iRes.rows || [])) await txPut("items", { id: String(r[0]), code: String(r[0]), name: String(r[1] || ""), stock: Number(r[3] || 0) });
+    await refreshDatalists(); alert("تم تحميل وتحديث بيانات العملاء والأصناف بنجاح");
+  } catch (_) { alert("تعذر التحميل، تأكد من الاتصال والرابط وكلمة السر"); }
+}
+async function uploadAndArchiveData() {
+  const cfg = await getActiveConfig();
+  const sess = getUnifiedSession();
+  if (!cfg.scriptUrl) return alert("اضبط رابط الأرشفة أولاً");
+  const [invoices, returns, payments] = await Promise.all([txGetAll("invoices"), txGetAll("returns"), txGetAll("payments")]);
+  if (!invoices.length && !returns.length && !payments.length) return alert("لا توجد معاملات محلية لرفعها");
+  try {
+    const res = await fetch(cfg.scriptUrl, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({
+        action: "mandob_sync", secret: cfg.secret, date: todayISO(), dateLabel: todayFixed(),
+        repId: sess?.id || "", repName: sess?.name || "", invoices, returns, payments
+      })
+    });
+    const data = await res.json();
+    if (!data.ok) return alert("فشل الرفع: " + (data.error || "تحقق من كلمة السر"));
+    for (const s of ["invoices", "returns", "payments"]) await txClear(s);
+    resetDocForm(); resetPaymentForm(); await refreshSidebarAndCounters();
+    alert(`تم الرفع والأرشفة في: ${data.folderName} (${data.loggedCount} حركة) وربطها بجرد المخزن`);
+  } catch (_) { alert("تعذر تأكيد الرفع من السيرفر؛ لم يتم مسح البيانات المحلية حفاظاً عليها."); }
+}
+function openResetModal() {
+  if (confirm("تحذير: سيتم مسح جميع بيانات المندوب المحلية. متابعة؟")) {
+    Promise.all(STORES.map(txClear)).then(() => location.reload());
+  }
+}
+function buildReceiptHTML(rec) {
+  const titleMap = { sale: "فاتورة مبيعات", return: "إشعار مرتجع عميل", payment: "إيصال استلام نقدية" };
+  const hasLines = Array.isArray(rec.lines) && rec.lines.length > 0;
+  const linesTable = hasLines ? `<table style="width:100%;border-collapse:collapse;margin:8px 0;font-size:11px;"><thead><tr style="background:#0f172a;color:#fff;"><th style="padding:5px 4px;text-align:right;">الصنف</th><th style="padding:5px 3px;">كمية</th><th style="padding:5px 3px;">سعر</th><th style="padding:5px 4px;text-align:left;">إجمالي</th></tr></thead><tbody>${rec.lines.map((l, i) => `<tr style="background:${i % 2 ? "#f8fafc" : "#fff"};"><td style="padding:5px 4px;border:1px solid #cbd5e1;font-weight:700;">${l.name}</td><td style="padding:5px 3px;border:1px solid #cbd5e1;text-align:center;">${l.qty}</td><td style="padding:5px 3px;border:1px solid #cbd5e1;text-align:center;">${Number(l.price).toFixed(2)}</td><td style="padding:5px 4px;border:1px solid #cbd5e1;text-align:left;font-weight:700;">${Number(l.total).toFixed(2)}</td></tr>`).join("")}</tbody></table>` : "";
+  const prev = Number(rec.prevBalance || 0); const net = Number(rec.net || 0); const paid = Number(rec.payCash || 0) + Number(rec.payBank || 0);
+  const finalRem = rec.remaining !== undefined ? Number(rec.remaining) : Number(rec.remainingAfter !== undefined ? rec.remainingAfter : (rec.type === "return" ? prev - net + paid : prev + net - paid));
+  return `<div dir="rtl" style="width:76mm;margin:0 auto;padding:8px;background:#fff;color:#0f172a;border:1.5px solid #0f172a;border-radius:6px;"><div style="text-align:center;border-bottom:2px solid #0f172a;padding-bottom:6px;margin-bottom:6px;"><div style="font-size:16px;font-weight:800;">${titleMap[rec.type] || "مستند"}</div><div style="font-size:10px;color:#475569;">رقم المستند: ${rec.id} | المندوب: ${rec.repName || ""}</div></div><div style="font-size:11px;line-height:1.6;background:#f8fafc;padding:6px;border-radius:4px;border:1px solid #e2e8f0;margin-bottom:6px;"><div><strong>التاريخ:</strong> ${rec.date}</div><div><strong>العميل:</strong> ${rec.customer?.name || "-"} (${rec.customer?.code || ""})</div>${rec.note ? `<div><strong>ملاحظة:</strong> ${rec.note}</div>` : ""}</div>${linesTable}<div style="font-size:11.5px;border-top:1.5px dashed #0f172a;padding-top:6px;line-height:1.7;"><div style="display:flex;justify-content:space-between;"><span>الحساب السابق:</span><strong>${prev.toFixed(2)}</strong></div>${hasLines ? `<div style="display:flex;justify-content:space-between;"><strong>صافي ${rec.type === "return" ? "المرتجع" : "الفاتورة"}:</strong><strong>${net.toFixed(2)}</strong></div>` : ""}<div style="display:flex;justify-content:space-between;"><span>سداد نقدي:</span><span>${Number(rec.payCash || 0).toFixed(2)}</span></div><div style="display:flex;justify-content:space-between;"><span>سداد بنكي:</span><span>${Number(rec.payBank || 0).toFixed(2)}</span></div><div style="display:flex;justify-content:space-between;background:#0f172a;color:#fff;padding:5px 7px;border-radius:4px;margin-top:5px;font-size:13px;"><strong>الرصيد المتبقي الحالي:</strong><strong>${finalRem.toFixed(2)}</strong></div></div></div>`;
+}
+function triggerPrintMode(modeClass, html) {
+  document.body.classList.remove("print-receipt", "print-report");
+  document.body.classList.add(modeClass);
+  if (modeClass === "print-receipt") {
+    document.getElementById("printArea").innerHTML = html;
+  } else {
+    document.getElementById("printReportArea").innerHTML = html;
+  }
+  window.print();
+  setTimeout(() => {
+    document.body.classList.remove("print-receipt", "print-report");
+  }, 500);
+}
+
+async function printThermal80mm() {
+  if (!lastSavedRecord) return;
+  const prefs = getPrinterPrefs();
+  const plainText = buildPlainThermalText(lastSavedRecord);
+
+  // 1) طباعة BLE مباشرة إذا كانت متصلة
+  if (prefs.mode === "ble" && printerCharacteristic) {
+    try {
+      await sendToBLE(plainText);
+      alert("تم إرسال الفاتورة للبرنتر مباشرة.");
+      finishAndClearExport();
+      return;
+    } catch (_) {}
+  }
+
+  // 2) طباعة RawBT مباشرة على الموبايل (بدون فتح قائمة البرنتر)
+  if (prefs.mode === "rawbt" || /Android/i.test(navigator.userAgent)) {
+    try {
+      sendToRawBT(plainText);
+      finishAndClearExport();
+      return;
+    } catch (_) {}
+  }
+
+  // 3) fallback: فتح قائمة الطباعة للكمبيوتر/المتصفح
+  triggerPrintMode("print-receipt", buildReceiptHTML(lastSavedRecord));
+  finishAndClearExport();
+}
+
+function printThermalViaRawBT() {
+  if (!lastSavedRecord) return;
+  sendToRawBT(buildPlainThermalText(lastSavedRecord));
+  finishAndClearExport();
+}
+
+function printThermalSystemDialog() {
+  if (!lastSavedRecord) return;
+  triggerPrintMode("print-receipt", buildReceiptHTML(lastSavedRecord));
+  finishAndClearExport();
+}
+
+async function printStatementReport() {
+  const sess = getUnifiedSession();
+  const mode = document.getElementById("stmtMode").value;
+  const custInput = document.getElementById("stmtCustomerSearch").value;
+  const cust = custInput ? await findCustomerByInput(custInput) : null;
+  if (mode === "by_customer" && !cust) {
+    return alert("اختر عميلاً أولاً لطباعة كشف حسابه");
+  }
+  await renderStatement();
+  const tableHTML = document.querySelector("#statementView table").outerHTML;
+  const finalBal = document.getElementById("stmtFinalBalance").textContent;
+  const title = mode === "by_customer"
+    ? `كشف حساب عميل: ${cust.name} (${cust.code})`
+    : "كشف معاملات اليوم الشامل (مرتب بالعميل ثم التاريخ)";
+
+  const reportHTML = `
+    <div dir="rtl">
+      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:12px;">
+        <div>
+          <h2 style="margin:0 0 4px;">${title}</h2>
+          <div style="font-size:12px;color:#475569;">المندوب: ${sess?.name || "-"} (${sess?.id || "-"}) | التاريخ: ${todayFixed()}</div>
+        </div>
+        <div style="background:#f1f5f9;border:1px solid #94a3b8;padding:8px 14px;border-radius:8px;text-align:center;">
+          <div style="font-size:11px;color:#475569;">الرصيد الختامي</div>
+          <strong style="font-size:16px;">${finalBal}</strong>
+        </div>
+      </div>
+      ${tableHTML}
+    </div>
+  `;
+  triggerPrintMode("print-report", reportHTML);
+}
+
+let repRecRows = [];
+
+async function openRepReconcileView() {
+  showView("reconcileView");
+  const dateEl = document.getElementById("repRecDate");
+  if (dateEl && !dateEl.value) dateEl.value = todayISO();
+  await loadRepReconciliation();
+}
+
+async function loadRepReconciliation() {
+  const sess = getUnifiedSession();
+  const cfg = await getActiveConfig();
+  const date = document.getElementById("repRecDate").value || todayISO();
+  const sourceMode = document.getElementById("repRecSource").value;
+  const statusEl = document.getElementById("repRecStatus");
+
+  statusEl.textContent = "جاري تجميع بيانات الجرد...";
+
+  // 1) تجميع الحركات المحلية للمندوب (قبل أو بعد الرفع)
+  const [localItems, localInvs, localRets] = await Promise.all([
+    txGetAll("items"),
+    txGetAll("invoices"),
+    txGetAll("returns")
+  ]);
+
+  const mergedMap = new Map();
+  const ensure = (code, name) => {
+    const key = String(code || name).trim();
+    if (!mergedMap.has(key)) {
+      mergedMap.set(key, {
+        code: String(code || ""),
+        name: String(name || code),
+        warehouseOut: 0,
+        mandobSold: 0,
+        mandobReturn: 0
+      });
+    }
+    return mergedMap.get(key);
+  };
+
+  // تسجيل أسماء وأكواد الأصناف فقط دون تحميل رصيد المخزن العام كعهدة للمندوب
+  localItems.forEach((it) => {
+    ensure(it.code, it.name);
+  });
+
+  // جمع فواتير ومرتجعات المندوب المحلية لنفس التاريخ
+  localInvs.forEach((inv) => {
+    if ((inv.isoDate || todayISO()) !== date) return;
+    (inv.lines || []).forEach((l) => {
+      const obj = ensure(l.code, l.name);
+      obj.mandobSold += Number(l.qty || 0);
+    });
+  });
+  localRets.forEach((ret) => {
+    if ((ret.isoDate || todayISO()) !== date) return;
+    (ret.lines || []).forEach((l) => {
+      const obj = ensure(l.code, l.name);
+      obj.mandobReturn += Number(l.qty || 0);
+    });
+  });
+
+  // 2) إذا كان متصلاً بالإنترنت والوضع تلقائي: نسحب المنصرف الفعلي من شيت المخزن + أي حركات مرفوعة للشيت
+  if (sourceMode === "auto" && navigator.onLine && cfg.scriptUrl && cfg.secret) {
+    try {
+      const sep = cfg.scriptUrl.includes("?") ? "&" : "?";
+      const url = `${cfg.scriptUrl}${sep}action=reconcile&secret=${encodeURIComponent(cfg.secret)}&repId=${encodeURIComponent(sess?.id || "")}&repName=${encodeURIComponent(sess?.name || "")}&date=${encodeURIComponent(date)}`;
+      const res = await fetch(url).then((r) => r.json());
+      if (res.ok && Array.isArray(res.items)) {
+        res.items.forEach((srv) => {
+          const obj = ensure(srv.code, srv.name);
+          obj.warehouseOut = Math.abs(Number(srv.warehouseOut || 0));
+          // المبيعات والمرتجعات من السيرفر تمثل المرفوع بالفعل، ونضيف عليه المحلي غير المرفوع فقط
+          obj.mandobSold = Number(srv.mandobSold || 0) + obj.mandobSold;
+          obj.mandobReturn = Number(srv.mandobReturn || 0) + obj.mandobReturn;
+        });
+        statusEl.textContent = "متصل: تم الدمج مع شيت المخزن";
+      } else {
+        statusEl.textContent = "محلي (تعذر قراءة الشيت)";
+      }
+    } catch (_) {
+      statusEl.textContent = "وضع أوفلاين (بيانات الجهاز)";
+    }
+  } else {
+    statusEl.textContent = "بيانات محلية على الجهاز";
+  }
+
+  repRecRows = Array.from(mergedMap.values()).filter(
+    (r) => r.warehouseOut !== 0 || r.mandobSold !== 0 || r.mandobReturn !== 0
+  );
+  renderRepReconcileTable();
+}
+
+function renderRepReconcileTable() {
+  const tbody = document.getElementById("repRecBody");
+  if (!repRecRows.length) {
+    tbody.innerHTML = `<tr><td colspan="9">لا توجد أصناف أو حركات مسجلة لهذا التاريخ (اضغط «تحميل البيانات» أولاً)</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = repRecRows.map((r, idx) => {
+    const expected = Number(r.warehouseOut || 0) - Number(r.mandobSold || 0) + Number(r.mandobReturn || 0);
+    r.expected = expected;
+    r.actual = expected;
+    r.diff = 0;
+    return `
+      <tr>
+        <td>${r.code || "-"}</td>
+        <td><strong>${r.name}</strong></td>
+        <td>${r.warehouseOut}</td>
+        <td>${r.mandobSold}</td>
+        <td>${r.mandobReturn}</td>
+        <td><strong>${expected}</strong></td>
+        <td><input type="number" min="0" step="1" value="${expected}" style="width:90px;text-align:center;margin:0;" oninput="updateRepRecDiff(${idx}, this.value)" /></td>
+        <td id="repDiff_${idx}"><span class="ok-badge">0</span></td>
+        <td id="repStat_${idx}"><span class="ok-badge">مطابق ✓</span></td>
+      </tr>
+    `;
+  }).join("");
+}
+
+function updateRepRecDiff(idx, val) {
+  const actual = Number(val) || 0;
+  const row = repRecRows[idx];
+  if (!row) return;
+  const diff = actual - row.expected;
+  row.actual = actual;
+  row.diff = diff;
+
+  const diffEl = document.getElementById(`repDiff_${idx}`);
+  const statEl = document.getElementById(`repStat_${idx}`);
+  if (diff === 0) {
+    diffEl.innerHTML = `<span class="ok-badge">0</span>`;
+    statEl.innerHTML = `<span class="ok-badge">مطابق ✓</span>`;
+  } else {
+    diffEl.innerHTML = `<span class="diff-badge">${diff > 0 ? "+" + diff : diff}</span>`;
+    statEl.innerHTML = `<span class="diff-badge">${diff < 0 ? "عجز ⚠️" : "زيادة ⚠️"}</span>`;
+  }
+}
+
+async function saveRepReconciliation() {
+  const sess = getUnifiedSession();
+  const cfg = await getActiveConfig();
+  const date = document.getElementById("repRecDate").value || todayISO();
+  if (!repRecRows.length) return alert("لا توجد بيانات جرد لحفظها");
+  if (!cfg.scriptUrl || !cfg.secret) return alert("اضبط رابط السكربت وكلمة السر أولاً");
+
+  try {
+    const res = await fetch(cfg.scriptUrl, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({
+        action: "save_reconcile",
+        secret: cfg.secret,
+        date,
+        repId: sess?.id || "",
+        repName: sess?.name || "",
+        rows: repRecRows
+      })
+    });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || "فشل الحفظ");
+    alert("تم حفظ محضر جرد المندوب في شيت Inventory_Reconciliation بنجاح!");
+  } catch (err) {
+    alert("تعذر حفظ الجرد في الشيت: " + err.message);
+  }
+}
+
+function printReconcileReport() {
+  if (!repRecRows.length) return alert("لا توجد بيانات جرد للطباعة");
+  const sess = getUnifiedSession();
+  const date = document.getElementById("repRecDate").value || todayISO();
+  const rowsHTML = repRecRows.map((r) => `
+    <tr>
+      <td>${r.code || "-"}</td>
+      <td>${r.name}</td>
+      <td>${r.warehouseOut}</td>
+      <td>${r.mandobSold}</td>
+      <td>${r.mandobReturn}</td>
+      <td><strong>${r.expected}</strong></td>
+      <td><strong>${r.actual}</strong></td>
+      <td><strong>${r.diff > 0 ? "+" + r.diff : r.diff}</strong></td>
+      <td>${r.diff === 0 ? "مطابق" : (r.diff < 0 ? "عجز" : "زيادة")}</td>
+    </tr>
+  `).join("");
+
+  const html = `
+    <div dir="rtl">
+      <div style="border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:12px;">
+        <h2 style="margin:0 0 4px;">محضر جرد عهدة المندوب ومطابقة المخزن</h2>
+        <div style="font-size:12px;color:#475569;">المندوب: ${sess?.name || "-"} (${sess?.id || "-"}) | تاريخ الجرد: ${date}</div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>الكود</th>
+            <th>الصنف</th>
+            <th>منصرف المخزن (+)</th>
+            <th>مباع (-)</th>
+            <th>مرتجع (+)</th>
+            <th>المفترض بالسيارة</th>
+            <th>الفعلي بالسيارة</th>
+            <th>الفرق</th>
+            <th>الحالة</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHTML}</tbody>
+      </table>
+      <div style="display:flex;justify-content:space-between;margin-top:28px;font-weight:700;font-size:13px;">
+        <div>توقيع المندوب: ............................</div>
+        <div>توقيع أمين المخزن: ............................</div>
+      </div>
+    </div>
+  `;
+  triggerPrintMode("print-report", html);
+}
+
+async function exportWhatsAppPNG() {
+  if (!lastSavedRecord || typeof html2canvas !== "function") return alert("استخدم الطباعة أو تأكد من الإنترنت.");
+  const area = document.getElementById("printArea"); area.innerHTML = buildReceiptHTML(lastSavedRecord); area.style.display = "block";
+  const canvas = await html2canvas(area.firstElementChild, { scale: 2 }); area.style.display = "none";
+  const a = document.createElement("a"); a.href = canvas.toDataURL("image/png"); a.download = `${lastSavedRecord.id}.png`; a.click();
+  window.open("https://wa.me/", "_blank"); finishAndClearExport();
+}
+async function exportPDF() {
+  if (!lastSavedRecord || typeof html2canvas !== "function" || !window.jspdf) return alert("استخدم الطباعة أو تأكد من الإنترنت.");
+  const area = document.getElementById("printArea"); area.innerHTML = buildReceiptHTML(lastSavedRecord); area.style.display = "block";
+  const canvas = await html2canvas(area.firstElementChild, { scale: 2 }); area.style.display = "none";
+  const imgData = canvas.toDataURL("image/png"); const imgH = (canvas.height * 80) / canvas.width;
+  const { jsPDF } = window.jspdf; const pdf = new jsPDF({ unit: "mm", format: [80, Math.max(120, imgH + 6)] });
+  pdf.addImage(imgData, "PNG", 0, 2, 80, imgH); pdf.save(`${lastSavedRecord.id}.pdf`); finishAndClearExport();
+}
+function closeModal(id) { document.getElementById(id).classList.add("hidden"); }
+window.addEventListener("DOMContentLoaded", () => { initApp().catch((e) => alert("خطأ في تشغيل شاشة المندوب: " + e.message)); });
+
+
+function buildA4SheetHTML(opts) {
+  const sess = getUnifiedSession();
+  const title = opts.title || "تقرير رسمي (A4)";
+  const docCode = opts.docCode || ("DOC-" + Date.now());
+  const dateLabel = opts.dateLabel || todayFixed();
+  const kpis = opts.kpis || [];
+  const tableHeaders = opts.headers || [];
+  const tableRows = opts.rows || [];
+  const notes = opts.notes || "تم إصدار هذا المستند آلياً من منظومة المندوب والمخزن.";
+
+  const kpisHTML = kpis.length
+    ? `<div class="a4-kpis">${kpis.map(k => `<div class="a4-kpi"><span>${k.label}</span><strong>${k.value}</strong></div>`).join("")}</div>`
+    : "";
+
+  const theadHTML = tableHeaders.length
+    ? `<thead><tr>${tableHeaders.map(h => `<th>${h}</th>`).join("")}</tr></thead>`
+    : "";
+
+  const tbodyHTML = tableRows.length
+    ? `<tbody>${tableRows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody>`
+    : `<tbody><tr><td colspan="${Math.max(1, tableHeaders.length)}">لا توجد بيانات</td></tr></tbody>`;
+
+  return `
+    <div dir="rtl" class="a4-sheet">
+      <div class="a4-header">
+        <div>
+          <h1 class="a4-title">${title}</h1>
+          <div class="a4-sub">
+            <strong>المندوب / المستخدم:</strong> ${sess?.name || "-"} (${sess?.id || "-"}) &nbsp;|&nbsp;
+            <strong>التاريخ:</strong> ${dateLabel}
+          </div>
+          ${opts.subtitle ? `<div class="a4-sub">${opts.subtitle}</div>` : ""}
+        </div>
+        <div class="a4-badge">
+          <div style="font-size:10px;color:#475569;">رقم المستند</div>
+          <div>${docCode}</div>
+        </div>
+      </div>
+      ${kpisHTML}
+      ${opts.sectionTitle ? `<div class="a4-section-title">${opts.sectionTitle}</div>` : ""}
+      <table class="a4-table">${theadHTML}${tbodyHTML}</table>
+      <div class="a4-notes"><strong>ملاحظات:</strong> ${notes}</div>
+      <div class="a4-sigs">
+        <div><div class="a4-sig-line">توقيع المندوب</div></div>
+        <div><div class="a4-sig-line">توقيع أمين المخزن</div></div>
+        <div><div class="a4-sig-line">الاعتماد والمراجعة</div></div>
+      </div>
+    </div>
+  `;
+}
+
+async function renderHTMLToA4PDF(html, filename) {
+  const area = document.getElementById("printReportArea");
+  area.innerHTML = html;
+  area.style.display = "block";
+  area.style.position = "fixed";
+  area.style.left = "-9999px";
+  area.style.top = "0";
+  area.style.width = "794px";
+  area.style.background = "#fff";
+  area.style.padding = "24px";
+
+  try {
+    if (typeof html2canvas === "function" && window.jspdf) {
+      const canvas = await html2canvas(area.firstElementChild, { scale: 2, useCORS: true, backgroundColor: "#ffffff" });
+      const imgData = canvas.toDataURL("image/png");
+      const { jsPDF } = window.jspdf;
+      const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+      const pageW = pdf.internal.pageSize.getWidth();
+      const pageH = pdf.internal.pageSize.getHeight();
+      const margin = 8;
+      const usableW = pageW - margin * 2;
+      const imgH = (canvas.height * usableW) / canvas.width;
+
+      let heightLeft = imgH;
+      let position = margin;
+      pdf.addImage(imgData, "PNG", margin, position, usableW, imgH);
+      heightLeft -= (pageH - margin * 2);
+
+      while (heightLeft > 0) {
+        position = heightLeft - imgH + margin;
+        pdf.addPage();
+        pdf.addImage(imgData, "PNG", margin, position, usableW, imgH);
+        heightLeft -= (pageH - margin * 2);
+      }
+      pdf.save(filename);
+      return;
+    }
+  } catch (_) {}
+
+  // fallback: طباعة A4 من المتصفح
+  area.style.position = "static";
+  area.style.left = "auto";
+  document.body.classList.remove("print-receipt", "print-report", "print-a4");
+  document.body.classList.add("print-report", "print-a4");
+  window.print();
+  setTimeout(() => document.body.classList.remove("print-report", "print-a4"), 600);
+}
+
+async function exportA4PDF() {
+  if (!lastSavedRecord) return alert("لا يوجد مستند محفوظ لتصديره");
+  const r = lastSavedRecord;
+  const titleMap = { sale: "فاتورة مبيعات رسمية (A4)", return: "إشعار مرتجع عميل (A4)", payment: "إيصال استلام نقدية / تحصيل (A4)" };
+  const prev = Number(r.prevBalance || 0);
+  const net = Number(r.net || 0);
+  const cash = Number(r.payCash || 0);
+  const bank = Number(r.payBank || 0);
+  const rem = r.remaining !== undefined ? Number(r.remaining) : Number(r.remainingAfter !== undefined ? r.remainingAfter : (r.type === "return" ? prev - net + cash + bank : prev + net - cash - bank));
+
+  const headers = ["#", "الكود", "الصنف", "الكمية", "السعر", "الإجمالي"];
+  const rows = (r.lines || []).length
+    ? r.lines.map((l, i) => [i + 1, l.code || "-", l.name, l.qty, Number(l.price).toFixed(2), `<strong>${Number(l.total).toFixed(2)}</strong>`])
+    : [[1, "-", r.note || "تحصيل / سداد", "-", "-", `<strong>${(cash + bank).toFixed(2)}</strong>`]];
+
+  const html = buildA4SheetHTML({
+    title: titleMap[r.type] || "مستند رسمي (A4)",
+    docCode: r.id,
+    dateLabel: r.date || todayFixed(),
+    subtitle: `<strong>العميل:</strong> ${r.customer?.name || "-"} (${r.customer?.code || ""}) &nbsp;|&nbsp; <strong>الهاتف:</strong> ${r.customer?.phone || "-"}`,
+    kpis: [
+      { label: "الحساب السابق", value: prev.toFixed(2) },
+      { label: "الصافي", value: net.toFixed(2) },
+      { label: "المحصل (نقدي+بنكي)", value: (cash + bank).toFixed(2) },
+      { label: "الرصيد المتبقي", value: rem.toFixed(2) }
+    ],
+    sectionTitle: "تفاصيل البنود",
+    headers,
+    rows,
+    notes: r.note || "يرجى مراجعة الرصيد المتبقي قبل المغادرة."
+  });
+
+  await renderHTMLToA4PDF(html, `${r.id}_A4.pdf`);
+  finishAndClearExport();
+}
+
+async function exportStatementA4PDF() {
+  const mode = document.getElementById("stmtMode").value;
+  const custInput = document.getElementById("stmtCustomerSearch").value;
+  const cust = custInput ? await findCustomerByInput(custInput) : null;
+  if (mode === "by_customer" && !cust) return alert("اختر عميلاً أولاً لتصدير كشف حسابه PDF");
+  await renderStatement();
+
+  const rows = await buildSortedTransactions();
+  const filtered = mode === "by_customer" ? rows.filter(r => String(r.customer?.code) === String(cust.code)) : rows;
+  const runningMap = new Map();
+  const customers = await txGetAll("customers");
+  customers.forEach(c => runningMap.set(String(c.code), Number(c.prevBalance || 0)));
+
+  const pdfRows = filtered.map(r => {
+    const code = String(r.customer?.code || "");
+    let bal = runningMap.get(code) ?? 0;
+    const net = Number(r.net || 0);
+    const paid = Number(r.payCash || 0) + Number(r.payBank || 0);
+    if (r.type === "sale") bal += net - paid;
+    else if (r.type === "return") bal -= net - paid;
+    else bal -= paid;
+    runningMap.set(code, bal);
+    const linesSummary = (r.lines || []).length ? r.lines.map(l => `${l.name} (${l.qty}×${Number(l.price).toFixed(2)})`).join(" | ") : (r.note || "تحصيل");
+    return [r.date || "", r.customer?.name || "", r.kind, linesSummary, net.toFixed(2), Number(r.payCash || 0).toFixed(2), Number(r.payBank || 0).toFixed(2), `<strong>${bal.toFixed(2)}</strong>`];
+  });
+
+  const finalBal = document.getElementById("stmtFinalBalance").textContent;
+  const html = buildA4SheetHTML({
+    title: mode === "by_customer" ? `كشف حساب عميل: ${cust.name}` : "كشف معاملات اليوم الشامل (A4)",
+    docCode: "STMT-" + todayISO(),
+    subtitle: mode === "by_customer" ? `<strong>كود العميل:</strong> ${cust.code} &nbsp;|&nbsp; <strong>العنوان:</strong> ${cust.address || "-"}` : "مرتب بالعميل ثم التاريخ",
+    kpis: [
+      { label: "عدد الحركات", value: String(filtered.length) },
+      { label: "الرصيد الختامي", value: finalBal }
+    ],
+    sectionTitle: "سجل المعاملات والرصيد التراكمي",
+    headers: ["التاريخ", "العميل", "النوع", "تفاصيل البنود", "الصافي", "نقدي", "بنكي", "الرصيد"],
+    rows: pdfRows
+  });
+  await renderHTMLToA4PDF(html, `statement_${todayISO()}_A4.pdf`);
+}
+
+async function exportReconcileA4PDF() {
+  if (!repRecRows.length) return alert("لا توجد بيانات جرد لتصديرها PDF");
+  const date = document.getElementById("repRecDate").value || todayISO();
+  const rows = repRecRows.map(r => [
+    r.code || "-", r.name, r.warehouseOut, r.mandobSold, r.mandobReturn,
+    `<strong>${r.expected}</strong>`, `<strong>${r.actual}</strong>`,
+    `<strong>${r.diff > 0 ? "+" + r.diff : r.diff}</strong>`,
+    r.diff === 0 ? "مطابق" : (r.diff < 0 ? "عجز" : "زيادة")
+  ]);
+  const html = buildA4SheetHTML({
+    title: "محضر جرد عهدة المندوب ومطابقة المخزن (A4)",
+    docCode: "REC-" + date,
+    dateLabel: date,
+    kpis: [
+      { label: "عدد الأصناف", value: String(repRecRows.length) },
+      { label: "إجمالي المنصرف", value: String(repRecRows.reduce((s, r) => s + Number(r.warehouseOut || 0), 0)) },
+      { label: "إجمالي المباع", value: String(repRecRows.reduce((s, r) => s + Number(r.mandobSold || 0), 0)) },
+      { label: "إجمالي الفروق", value: String(repRecRows.reduce((s, r) => s + Number(r.diff || 0), 0)) }
+    ],
+    sectionTitle: "جدول مطابقة العهدة",
+    headers: ["الكود", "الصنف", "منصرف (+)", "مباع (-)", "مرتجع (+)", "المفترض", "الفعلي", "الفرق", "الحالة"],
+    rows
+  });
+  await renderHTMLToA4PDF(html, `reconcile_${date}_A4.pdf`);
+}

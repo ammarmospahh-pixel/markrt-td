@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>البوابة الموحدة — الدخول بـ ID وجرد المخزن مع المندوب</title>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #ffffff; --primary: #2563eb; --green: #16a34a;
+      --red: #dc2626; --amber: #d97706; --border: #cbd5e1; --text: #0f172a;
+    }
+    * { box-sizing: border-box; font-family: "Segoe UI", Tahoma, Arial, sans-serif; }
+    body { margin: 0; background: linear-gradient(135deg, #0b1120 0%, #1e293b 100%); color: var(--text); min-height: 100vh; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 14px 22px; background: rgba(15,23,42,0.9); color: #fff; border-bottom: 1px solid rgba(255,255,255,0.12); }
+    .topbar h1 { margin: 0; font-size: 1.15rem; }
+    .nav-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+    .btn { padding: 10px 16px; border: none; border-radius: 10px; font-weight: 700; cursor: pointer; font-size: 0.92rem; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-green { background: var(--green); color: #fff; }
+    .btn-amber { background: var(--amber); color: #fff; }
+    .btn-dark { background: #334155; color: #fff; }
+    .btn-outline { background: #fff; border: 1px solid var(--border); color: var(--text); }
+    .wrap { max-width: 1120px; margin: 26px auto; padding: 0 14px; }
+    .card { background: var(--card); border-radius: 16px; padding: 24px; box-shadow: 0 14px 34px rgba(0,0,0,0.22); margin-bottom: 20px; }
+    .login-box { max-width: 500px; margin: 30px auto; }
+    label { display: block; font-weight: 700; margin: 10px 0 6px; font-size: 0.9rem; }
+    input, select { width: 100%; padding: 11px 13px; border: 1px solid var(--border); border-radius: 10px; font-size: 1rem; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; align-items: end; }
+    .table-wrap { overflow-x: auto; margin-top: 14px; }
+    table { width: 100%; border-collapse: collapse; min-width: 680px; }
+    th, td { border: 1px solid var(--border); padding: 10px; text-align: center; font-size: 0.9rem; }
+    th { background: #f1f5f9; font-weight: 800; }
+    .ok-cell { background: #dcfce7; color: #166534; font-weight: 800; }
+    .diff-cell { background: #fee2e2; color: #991b1b; font-weight: 800; }
+    .hidden { display: none !important; }
+    .pill { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 700; background: #eff6ff; color: #1d4ed8; }
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #fff; }
+      .card { box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar no-print">
+    <h1>🔗 المنظومة المتكاملة — المخزن والمندوبين والجرد</h1>
+    <div class="nav-btns">
+      <button type="button" class="btn btn-primary" onclick="showSection('loginSection')">🔐 شاشة الدخول بـ ID</button>
+      <button type="button" class="btn btn-amber" onclick="showSection('reconcileSection')">⚖️ جرد المخزن مع المندوب</button>
+      <button type="button" class="btn btn-dark" onclick="openSavedPortal()">🚀 الذهاب لشاشتي الحالية</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <!-- 1. شاشة الدخول الموحدة بالـ ID -->
+    <section id="loginSection" class="card login-box">
+      <h2 style="margin-top:0;">تسجيل الدخول برقم الـ ID</h2>
+      <p style="color:#64748b;font-size:0.9rem;line-height:1.6;">
+        يتم التحقق من الرقم الوظيفي (ID) من شيت <strong>Staff / الموظفين</strong> في Google Sheet:
+        <br>• إذا كان مكتوب بجانبه <strong>مندوب</strong> ⬅️ يدخل تلقائياً على <strong>فولدر شاشة الفواتير والمندوب</strong>.
+        <br>• إذا كان مكتوب بجانبه <strong>مخزن</strong> ⬅️ يدخل تلقائياً على <strong>فولدر متابعة المخزن</strong>.
+      </p>
+
+      <label>رابط Google Apps Script الموحد</label>
+      <input type="url" id="loginScriptUrl" placeholder="https://script.google.com/macros/s/.../exec" />
+
+      <label>كلمة السر (SECRET_KEY)</label>
+      <input type="password" id="loginSecret" placeholder="أدخل كلمة سر الشيت" />
+
+      <label>رقم الـ ID الخاص بك</label>
+      <input type="text" id="loginUserId" placeholder="مثال: 101 أو M-01" />
+
+      <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap;">
+        <button type="button" id="loginBtn" class="btn btn-green" style="flex:1;" onclick="loginWithId()">دخول بالـ ID</button>
+        <button type="button" class="btn btn-outline" onclick="syncStaffOfflineCache()">تحديث قائمة الموظفين أوفلاين</button>
+      </div>
+      <p id="loginStatus" style="margin-top:12px;font-weight:700;color:#dc2626;"></p>
+    </section>
+
+    <!-- 2. شاشة جرد المخزن مع المندوب -->
+    <section id="reconcileSection" class="card hidden">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <div>
+          <h2 style="margin:0;">⚖️ صفحة جرد المخزن مع المندوب (مطابقة العهدة)</h2>
+          <p style="margin:4px 0 0;color:#64748b;font-size:0.88rem;">
+            تجمع تلقائياً بين: <strong>(1) المنصرف من المخزن للمندوب</strong> من شيت المخزن، و<strong>(2) مبيعات ومرتجعات المندوب</strong> من شيت المندوب، وتقارنها بـ <strong>(3) الجرد الفعلي المتبقي في سيارة المندوب</strong>.
+          </p>
+        </div>
+        <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary" onclick="loadReconciliation()">🔄 تحديث ومطابقة الجرد</button>
+          <button type="button" class="btn btn-green" onclick="saveReconciliationToSheet()">💾 حفظ نتيجة الجرد في الشيت</button>
+          <button type="button" class="btn btn-dark" onclick="window.print()">🖨️ طباعة محضر الجرد</button>
+        </div>
+      </div>
+
+      <div class="grid-3 no-print" style="margin-top:14px;">
+        <div>
+          <label>اختر المندوب (من الداتا في Google Sheet)</label>
+          <select id="recRepSelect" onchange="loadReconciliation()"></select>
+        </div>
+        <div>
+          <label>تاريخ الجرد</label>
+          <input type="date" id="recDate" onchange="loadReconciliation()" />
+        </div>
+        <div>
+          <label>حالة الربط</label>
+          <div id="recSummaryPill" class="pill">اختر المندوب واضغط تحديث</div>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>كود الصنف</th>
+              <th>اسم الصنف</th>
+              <th>منصرف من المخزن للمندوب (+)</th>
+              <th>مباع عند العملاء (-)</th>
+              <th>مرتجع من العملاء (+)</th>
+              <th>الرصيد الدفتري المفترض مع المندوب</th>
+              <th>الجرد الفعلي بالسيارة (إدخال يدوي)</th>
+              <th>الفرق (عجز / زيادة)</th>
+              <th>الحالة</th>
+            </tr>
+          </thead>
+          <tbody id="recTableBody">
+            <tr><td colspan="9">اختر المندوب ثم اضغط «تحديث ومطابقة الجرد»</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const todayISO = () => new Date().toISOString().slice(0, 10);
+
+    function showSection(id) {
+      document.getElementById("loginSection").classList.add("hidden");
+      document.getElementById("reconcileSection").classList.add("hidden");
+      document.getElementById(id).classList.remove("hidden");
+    }
+
+    function getSavedAuth() {
+      const sess = JSON.parse(localStorage.getItem("unified_session") || "null");
+      return {
+        scriptUrl: localStorage.getItem("unified_script_url") || sess?.scriptUrl || "",
+        secret: localStorage.getItem("unified_secret") || sess?.secret || ""
+      };
+    }
+
+    function openSavedPortal() {
+      const sess = JSON.parse(localStorage.getItem("unified_session") || "null");
+      if (!sess) return alert("سجل الدخول بالـ ID أولاً.");
+      if (sess.role === "مندوب") window.location.href = "./mandob-sales/index.html";
+      else if (sess.role === "مخزن") window.location.href = "./warehouse-system/index.html";
+      else alert("الدور المسجل غير معروف: " + sess.role);
+    }
+
+    async function fetchStaffFromSheet(scriptUrl, secret) {
+      const sep = scriptUrl.includes("?") ? "&" : "?";
+      const res = await fetch(`${scriptUrl}${sep}action=staff&secret=${encodeURIComponent(secret)}`);
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || "فشل التحقق من الشيت");
+      const list = (data.rows || []).map((r) => ({
+        id: String(r[0] ?? "").trim(),
+        name: String(r[1] ?? "").trim(),
+        role: String(r[2] ?? "").trim()
+      })).filter((x) => x.id && x.name);
+      localStorage.setItem("unified_staff_cache", JSON.stringify(list));
+      return list;
+    }
+
+    async function syncStaffOfflineCache() {
+      const url = document.getElementById("loginScriptUrl").value.trim();
+      const secret = document.getElementById("loginSecret").value.trim();
+      if (!url || !secret) return alert("أدخل الرابط وكلمة السر أولاً");
+      localStorage.setItem("unified_script_url", url);
+      localStorage.setItem("unified_secret", secret);
+      try {
+        const list = await fetchStaffFromSheet(url, secret);
+        populateRepSelect(list);
+        document.getElementById("loginStatus").style.color = "#16a34a";
+        document.getElementById("loginStatus").textContent = `تم تحديث ${list.length} موظف من Google Sheet بنجاح.`;
+      } catch (err) {
+        document.getElementById("loginStatus").style.color = "#dc2626";
+        document.getElementById("loginStatus").textContent = "خطأ: " + err.message;
+      }
+    }
+
+    async function loginWithId() {
+      const url = document.getElementById("loginScriptUrl").value.trim();
+      const secret = document.getElementById("loginSecret").value.trim();
+      const userId = document.getElementById("loginUserId").value.trim();
+      const statusEl = document.getElementById("loginStatus");
+
+      if (!url || !secret || !userId) {
+        statusEl.textContent = "يرجى إدخال الرابط وكلمة السر ورقم الـ ID.";
+        return;
+      }
+
+      localStorage.setItem("unified_script_url", url);
+      localStorage.setItem("unified_secret", secret);
+
+      try {
+        let staffList = [];
+        if (navigator.onLine) {
+          staffList = await fetchStaffFromSheet(url, secret);
+        } else {
+          staffList = JSON.parse(localStorage.getItem("unified_staff_cache") || "[]");
+        }
+
+        const user = staffList.find((u) => u.id.toLowerCase() === userId.toLowerCase());
+        if (!user) {
+          statusEl.style.color = "#dc2626";
+          statusEl.textContent = "رقم الـ ID غير موجود في شيت الموظفين (Staff)!";
+          return;
+        }
+
+        const session = { id: user.id, name: user.name, role: user.role, scriptUrl: url, secret };
+        localStorage.setItem("unified_session", JSON.stringify(session));
+
+        if (user.role === "مندوب") {
+          window.location.href = "./mandob-sales/index.html";
+        } else if (user.role === "مخزن") {
+          window.location.href = "./warehouse-system/index.html";
+        } else {
+          statusEl.style.color = "#dc2626";
+          statusEl.textContent = `الدور المسجل بجانب الاسم هو "${user.role}" — يجب أن يكون "مندوب" أو "مخزن".`;
+        }
+      } catch (err) {
+        statusEl.style.color = "#dc2626";
+        statusEl.textContent = "تعذر تسجيل الدخول: " + err.message;
+      }
+    }
+
+    function populateRepSelect(staffList) {
+      const reps = staffList.filter((s) => s.role === "مندوب");
+      const sel = document.getElementById("recRepSelect");
+      sel.innerHTML = `<option value="">-- اختر المندوب --</option>` +
+        reps.map((r) => `<option value="${r.id}" data-name="${r.name}">${r.id} - ${r.name}</option>`).join("");
+    }
+
+    let currentRecRows = [];
+
+    async function loadReconciliation() {
+      const auth = getSavedAuth();
+      const repSel = document.getElementById("recRepSelect");
+      const repId = repSel.value;
+      const repName = repSel.options[repSel.selectedIndex]?.dataset?.name || "";
+      const date = document.getElementById("recDate").value || todayISO();
+
+      if (!auth.scriptUrl || !auth.secret) return alert("يرجى إدخال الرابط وكلمة السر في شاشة الدخول أولاً.");
+      if (!repId) return;
+
+      document.getElementById("recSummaryPill").textContent = "جاري سحب حركات المخزن والمندوب...";
+
+      try {
+        const sep = auth.scriptUrl.includes("?") ? "&" : "?";
+        const url = `${auth.scriptUrl}${sep}action=reconcile&secret=${encodeURIComponent(auth.secret)}&repId=${encodeURIComponent(repId)}&repName=${encodeURIComponent(repName)}&date=${encodeURIComponent(date)}`;
+        const data = await fetch(url).then((r) => r.json());
+        if (!data.ok) throw new Error(data.error || "فشل جلب بيانات الجرد");
+
+        currentRecRows = data.items || [];
+        renderRecTable();
+        document.getElementById("recSummaryPill").textContent = `تم الربط: ${currentRecRows.length} صنف للمندوب ${repName}`;
+      } catch (err) {
+        document.getElementById("recSummaryPill").textContent = "خطأ: " + err.message;
+      }
+    }
+
+    function renderRecTable() {
+      const tbody = document.getElementById("recTableBody");
+      if (!currentRecRows.length) {
+        tbody.innerHTML = `<tr><td colspan="9">لا توجد حركات مسجلة لهذا المندوب في هذا التاريخ</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = currentRecRows.map((row, idx) => {
+        const expected = Number(row.warehouseOut || 0) - Number(row.mandobSold || 0) + Number(row.mandobReturn || 0);
+        row.expected = expected;
+        return `
+          <tr>
+            <td>${row.code || "-"}</td>
+            <td><strong>${row.name}</strong></td>
+            <td>${row.warehouseOut}</td>
+            <td>${row.mandobSold}</td>
+            <td>${row.mandobReturn}</td>
+            <td><strong>${expected}</strong></td>
+            <td><input type="number" min="0" step="1" value="${expected}" style="width:95px;text-align:center;" oninput="updateRecDiff(${idx}, this.value)" /></td>
+            <td id="diff_${idx}" class="ok-cell">0</td>
+            <td id="stat_${idx}" class="ok-cell">مطابق ✓</td>
+          </tr>
+        `;
+      }).join("");
+      currentRecRows.forEach((r, idx) => { r.actual = r.expected; r.diff = 0; });
+    }
+
+    window.updateRecDiff = function (idx, val) {
+      const actual = Number(val) || 0;
+      const row = currentRecRows[idx];
+      const diff = actual - row.expected;
+      row.actual = actual;
+      row.diff = diff;
+
+      const diffCell = document.getElementById(`diff_${idx}`);
+      const statCell = document.getElementById(`stat_${idx}`);
+      diffCell.textContent = diff > 0 ? `+${diff}` : String(diff);
+      if (diff === 0) {
+        diffCell.className = "ok-cell";
+        statCell.className = "ok-cell";
+        statCell.textContent = "مطابق ✓";
+      } else {
+        diffCell.className = "diff-cell";
+        statCell.className = "diff-cell";
+        statCell.textContent = diff < 0 ? "عجز ⚠️" : "زيادة ⚠️";
+      }
+    };
+
+    async function saveReconciliationToSheet() {
+      const auth = getSavedAuth();
+      const repSel = document.getElementById("recRepSelect");
+      const repId = repSel.value;
+      const repName = repSel.options[repSel.selectedIndex]?.dataset?.name || "";
+      const date = document.getElementById("recDate").value || todayISO();
+      if (!repId || !currentRecRows.length) return alert("اختر المندوب وحدّث الجدول أولاً.");
+
+      try {
+        const res = await fetch(auth.scriptUrl, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: "save_reconcile",
+            secret: auth.secret,
+            date,
+            repId,
+            repName,
+            rows: currentRecRows
+          })
+        });
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || "فشل الحفظ");
+        alert("تم حفظ محضر الجرد في شيت Inventory_Reconciliation وأرشفته في Drive بنجاح!");
+      } catch (err) {
+        alert("خطأ أثناء حفظ الجرد: " + err.message);
+      }
+    }
+
+    window.addEventListener("DOMContentLoaded", () => {
+      const auth = getSavedAuth();
+      document.getElementById("loginScriptUrl").value = auth.scriptUrl;
+      document.getElementById("loginSecret").value = auth.secret;
+      document.getElementById("recDate").value = todayISO();
+
+      const cachedStaff = JSON.parse(localStorage.getItem("unified_staff_cache") || "[]");
+      if (cachedStaff.length) {
+        populateRepSelect(cachedStaff);
+      } else if (auth.scriptUrl && auth.secret && navigator.onLine) {
+        fetchStaffFromSheet(auth.scriptUrl, auth.secret).then(populateRepSelect).catch(() => {});
+      }
+
+      if (window.location.hash === "#reconcile") {
+        showSection("reconcileSection");
+        const sess = JSON.parse(localStorage.getItem("unified_session") || "null");
+        if (sess && sess.role === "مندوب") {
+          setTimeout(() => {
+            const sel = document.getElementById("recRepSelect");
+            if (sel) { sel.value = sess.id; loadReconciliation(); }
+          }, 400);
+        }
+      }
+    });
+  </script>
+</body>
+</html>
