@@ -173,102 +173,156 @@ function updateNetStatus() {
 }
 
 let printerCharacteristic = null;
+let printerServer = null;
 
-function getPrinterPrefs() {
-  try { return JSON.parse(localStorage.getItem("mandob_printer_prefs") || "{}"); } catch (_) { return {}; }
-}
-function savePrinterPrefs(prefs) {
-  const cur = getPrinterPrefs();
-  const next = { ...cur, ...prefs };
-  localStorage.setItem("mandob_printer_prefs", JSON.stringify(next));
-  return next;
+function setPrinterBadge(text, isOn = true) {
+  const dot = document.getElementById("printerDot");
+  const lbl = document.getElementById("printerLabel");
+  if (dot) dot.className = isOn ? "dot dot-on" : "dot dot-off";
+  if (lbl) lbl.textContent = text;
 }
 
+// اتصال بلوتوث مباشر بدون أي تطبيقات خارجية أو نوافذ prompt
 async function pairPrinter() {
-  const prefs = getPrinterPrefs();
-  const choice = prompt(
-    "اختر وضع الطباعة المباشرة:\n1 = RawBT (موبايل أندرويد - بدون قائمة برنتر)\n2 = Bluetooth BLE مباشر (Xprinter)\n3 = قائمة نظام التشغيل / PDF (window.print)",
-    prefs.mode === "ble" ? "2" : (prefs.mode === "system" ? "3" : "1")
-  );
-  if (!choice) return;
-  const mode = choice.trim();
-
-  if (mode === "1") {
-    savePrinterPrefs({ mode: "rawbt" });
-    document.getElementById("printerDot").className = "dot dot-on";
-    document.getElementById("printerLabel").textContent = "RawBT مباشر";
-    alert("تم تفعيل الطباعة المباشرة عبر RawBT.");
+  if (!navigator.bluetooth) {
+    alert("المتصفح لا يدعم Web Bluetooth. استخدم Chrome أو Edge عبر HTTPS أو localhost.");
+    return;
+  }
+  if (location.protocol !== "https:" && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
+    alert("الطباعة المباشرة عبر البلوتوث تتطلب فتح الصفحة عبر HTTPS أو localhost.");
     return;
   }
 
-  if (mode === "2") {
-    // إغلاق أي حوار سابق وبدء طلب البلوتوث فوراً ضمن تفاعل المستخدم
-    if (!navigator.bluetooth) {
-      alert("المتصفح الحالي لا يدعم Web Bluetooth. استخدم Chrome أو Edge عبر HTTPS أو RawBT.");
-      return;
-    }
-    if (location.protocol !== "https:" && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
-      alert("Web Bluetooth يتطلب فتح الصفحة عبر HTTPS أو localhost.");
-      return;
-    }
-    try {
-      printerDevice = await navigator.bluetooth.requestDevice({
-        acceptAllDevices: true,
-        optionalServices: ["000018f0-0000-1000-8000-00805f9b34fb", "49535343-fe7d-4ae5-8fa9-9fafd205e455"]
-      });
-      const server = await printerDevice.gatt.connect();
-      const services = await server.getPrimaryServices();
+  try {
+    printerDevice = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: [
+        "000018f0-0000-1000-8000-00805f9b34fb",
+        "49535343-fe7d-4ae5-8fa9-9fafd205e455",
+        "0000ff00-0000-1000-8000-00805f9b34fb",
+        "e7810a71-73ae-499d-8c15-faa9aef0c3f2"
+      ]
+    });
+
+    printerDevice.addEventListener("gattserverdisconnected", () => {
       printerCharacteristic = null;
-      for (const svc of services) {
-        const chars = await svc.getCharacteristics();
-        const writable = chars.find((c) => c.properties.write || c.properties.writeWithoutResponse);
-        if (writable) { printerCharacteristic = writable; break; }
-      }
-      savePrinterPrefs({ mode: "ble", deviceName: printerDevice.name || "BLE Printer" });
-      document.getElementById("printerDot").className = "dot dot-on";
-      document.getElementById("printerLabel").textContent = printerDevice.name || "BLE متصل";
-      alert("تم الاتصال بالبرنتر عبر Bluetooth بنجاح.");
-    } catch (err) {
-      alert("تعذر الاتصال المباشر بالـ BLE: " + (err && err.message ? err.message : err) + "\nسيتم استخدام RawBT أو قائمة النظام.");
-    }
-    return;
-  }
+      printerServer = null;
+      setPrinterBadge("اقتران البرنتر", false);
+    });
 
-  savePrinterPrefs({ mode: "system" });
-  document.getElementById("printerDot").className = "dot dot-on";
-  document.getElementById("printerLabel").textContent = "طباعة النظام";
+    printerServer = await printerDevice.gatt.connect();
+    const services = await printerServer.getPrimaryServices();
+    printerCharacteristic = null;
+
+    for (const svc of services) {
+      const chars = await svc.getCharacteristics();
+      const writable = chars.find((c) => c.properties.writeWithoutResponse || c.properties.write);
+      if (writable) {
+        printerCharacteristic = writable;
+        break;
+      }
+    }
+
+    if (!printerCharacteristic) {
+      throw new Error("لم يتم العثور على قناة إرسال (Write) في البرنتر");
+    }
+
+    localStorage.setItem("mandob_ble_printer_name", printerDevice.name || "Xprinter");
+    setPrinterBadge(printerDevice.name || "برنتر متصل", true);
+    alert("تم الاتصال بالبرنتر مباشرة بنجاح.");
+  } catch (err) {
+    setPrinterBadge("اقتران البرنتر", false);
+    alert("تعذر الاتصال بالبرنتر: " + (err && err.message ? err.message : err));
+  }
 }
 
-function buildPlainThermalText(rec) {
-  const titleMap = { sale: "فاتورة مبيعات", return: "اشعار مرتجع عميل", payment: "ايصال استلام نقدية" };
-  const lines = [];
-  lines.push("================================");
-  lines.push(titleMap[rec.type] || "مستند");
-  lines.push("رقم: " + rec.id);
-  lines.push("التاريخ: " + (rec.date || ""));
-  lines.push("المندوب: " + (rec.repName || ""));
-  lines.push("العميل: " + (rec.customer?.name || "-") + " (" + (rec.customer?.code || "") + ")");
-  lines.push("--------------------------------");
-  if (Array.isArray(rec.lines) && rec.lines.length) {
-    lines.push("الصنف | كمية | سعر | اجمالي");
-    rec.lines.forEach((l) => {
-      lines.push(`${l.name} | ${l.qty} | ${Number(l.price).toFixed(2)} | ${Number(l.total).toFixed(2)}`);
-    });
-    lines.push("--------------------------------");
+// تحويل Canvas/صورة الإيصال إلى أوامر ESC/POS Raster (GS v 0) لطباعة العربي والجدول مباشرة بدون تطبيقات
+function canvasToEscPosRaster(canvas) {
+  const targetWidth = 576; // 80mm thermal standard
+  const scale = targetWidth / canvas.width;
+  const targetHeight = Math.max(1, Math.round(canvas.height * scale));
+
+  const work = document.createElement("canvas");
+  work.width = targetWidth;
+  work.height = targetHeight;
+  const ctx = work.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, targetWidth, targetHeight);
+  ctx.drawImage(canvas, 0, 0, targetWidth, targetHeight);
+
+  const imgData = ctx.getImageData(0, 0, targetWidth, targetHeight).data;
+  const widthBytes = Math.ceil(targetWidth / 8);
+  const raster = new Uint8Array(targetHeight * widthBytes);
+
+  for (let y = 0; y < targetHeight; y++) {
+    for (let x = 0; x < targetWidth; x++) {
+      const idx = (y * targetWidth + x) * 4;
+      const lum = 0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2];
+      if (lum < 175) {
+        raster[y * widthBytes + (x >> 3)] |= (0x80 >> (x & 7));
+      }
+    }
   }
-  const prev = Number(rec.prevBalance || 0);
-  const net = Number(rec.net || 0);
-  const cash = Number(rec.payCash || 0);
-  const bank = Number(rec.payBank || 0);
-  const finalRem = rec.remaining !== undefined ? Number(rec.remaining) : Number(rec.remainingAfter !== undefined ? rec.remainingAfter : (rec.type === "return" ? prev - net + cash + bank : prev + net - cash - bank));
-  lines.push("الحساب السابق: " + prev.toFixed(2));
-  if (Array.isArray(rec.lines) && rec.lines.length) lines.push("الصافي: " + net.toFixed(2));
-  lines.push("نقدي: " + cash.toFixed(2));
-  lines.push("بنكي: " + bank.toFixed(2));
-  lines.push("المتبقي: " + finalRem.toFixed(2));
-  if (rec.note) lines.push("ملاحظة: " + rec.note);
-  lines.push("================================\n\n");
-  return lines.join("\n");
+
+  const xL = widthBytes & 0xff;
+  const xH = (widthBytes >> 8) & 0xff;
+  const yL = targetHeight & 0xff;
+  const yH = (targetHeight >> 8) & 0xff;
+
+  const initCmd = new Uint8Array([0x1b, 0x40]); // ESC @
+  const headerCmd = new Uint8Array([0x1d, 0x76, 0x30, 0x00, xL, xH, yL, yH]); // GS v 0
+  const feedCutCmd = new Uint8Array([0x1b, 0x64, 0x04, 0x1d, 0x56, 0x42, 0x00]); // feed + partial cut
+
+  const out = new Uint8Array(initCmd.length + headerCmd.length + raster.length + feedCutCmd.length);
+  out.set(initCmd, 0);
+  out.set(headerCmd, initCmd.length);
+  out.set(raster, initCmd.length + headerCmd.length);
+  out.set(feedCutCmd, initCmd.length + headerCmd.length + raster.length);
+  return out;
+}
+
+async function writeEscPosChunks(bytes) {
+  if (!printerCharacteristic) throw new Error("البرنتر غير متصل");
+  const chunkSize = 160;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.slice(i, i + chunkSize);
+    if (printerCharacteristic.properties.writeWithoutResponse) {
+      await printerCharacteristic.writeValueWithoutResponse(chunk);
+    } else {
+      await printerCharacteristic.writeValue(chunk);
+    }
+    await new Promise((r) => setTimeout(r, 18));
+  }
+}
+
+async function printReceiptDirectBLE(rec) {
+  if (!printerCharacteristic || (printerDevice && printerDevice.gatt && !printerDevice.gatt.connected)) {
+    await pairPrinter();
+  }
+  if (!printerCharacteristic) return false;
+
+  if (typeof html2canvas !== "function") {
+    throw new Error("مكتبة تحويل الإيصال غير متاحة");
+  }
+
+  const area = document.getElementById("printArea");
+  area.innerHTML = buildReceiptHTML(rec);
+  area.style.display = "block";
+  area.style.position = "fixed";
+  area.style.left = "-9999px";
+  area.style.top = "0";
+
+  try {
+    const canvas = await html2canvas(area.firstElementChild, { scale: 2, backgroundColor: "#ffffff" });
+    const escBytes = canvasToEscPosRaster(canvas);
+    await writeEscPosChunks(escBytes);
+    return true;
+  } finally {
+    area.style.display = "";
+    area.style.position = "";
+    area.style.left = "";
+    area.style.top = "";
+  }
 }
 
 function sendToRawBT(text) {
@@ -708,37 +762,15 @@ function triggerPrintMode(modeClass, html) {
 
 async function printThermal80mm() {
   if (!lastSavedRecord) return;
-  const prefs = getPrinterPrefs();
-  const plainText = buildPlainThermalText(lastSavedRecord);
-
-  // 1) طباعة BLE مباشرة إذا كانت متصلة
-  if (prefs.mode === "ble" && printerCharacteristic) {
-    try {
-      await sendToBLE(plainText);
-      alert("تم إرسال الفاتورة للبرنتر مباشرة.");
+  try {
+    const ok = await printReceiptDirectBLE(lastSavedRecord);
+    if (ok) {
+      alert("تمت الطباعة مباشرة على البرنتر.");
       finishAndClearExport();
-      return;
-    } catch (_) {}
+    }
+  } catch (err) {
+    alert("تعذر الطباعة المباشرة: " + (err && err.message ? err.message : err));
   }
-
-  // 2) طباعة RawBT مباشرة على الموبايل (بدون فتح قائمة البرنتر)
-  if (prefs.mode === "rawbt" || /Android/i.test(navigator.userAgent)) {
-    try {
-      sendToRawBT(plainText);
-      finishAndClearExport();
-      return;
-    } catch (_) {}
-  }
-
-  // 3) fallback: فتح قائمة الطباعة للكمبيوتر/المتصفح
-  triggerPrintMode("print-receipt", buildReceiptHTML(lastSavedRecord));
-  finishAndClearExport();
-}
-
-function printThermalViaRawBT() {
-  if (!lastSavedRecord) return;
-  sendToRawBT(buildPlainThermalText(lastSavedRecord));
-  finishAndClearExport();
 }
 
 function printThermalSystemDialog() {
