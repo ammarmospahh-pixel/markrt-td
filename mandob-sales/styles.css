@@ -527,3 +527,81 @@ html, body {
   font-weight: 700;
   color: #0f172a;
 }
+
+
+.swipe-line-row {
+  touch-action: pan-y;
+  transition: transform 0.14s ease, background-color 0.14s ease;
+  position: relative;
+}
+.swipe-line-row.swipe-del-preview td {
+  background: #fee2e2 !important;
+  color: #991b1b;
+}
+.swipe-line-row.swipe-price-preview td {
+  background: #fef3c7 !important;
+  color: #78350f;
+}
+.swipe-line-content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: right;
+}
+.swipe-hint-inline {
+  font-size: 10.5px;
+  color: #64748b;
+  font-weight: 700;
+}
+.line-actions-mini {
+  display: flex;
+  gap: 4px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+
+.item-entry-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.item-entry-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 10px;
+  align-items: end;
+}
+.item-entry-btn-wrap .btn {
+  min-height: 44px;
+  padding-inline: 18px;
+}
+@media (max-width: 768px) {
+  .item-entry-controls {
+    grid-template-columns: 1fr 1fr;
+  }
+  .item-entry-btn-wrap {
+    grid-column: 1 / -1;
+  }
+}
+
+
+.search-dd-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.search-dd-row .btn {
+  min-height: 44px;
+  white-space: nowrap;
+}
+.line-inline-input {
+  width: 84px;
+  min-height: 36px !important;
+  padding: 4px 6px !important;
+  margin: 0 !important;
+  text-align: center;
+  font-weight: 700;
+  font-size: 14px !important;
+}

@@ -599,10 +599,113 @@ async function addOrUpdateLineItem() {
   renderDocLines(); recalcDoc();
 }
 function renderDocLines() {
-  document.getElementById("docLinesBody").innerHTML = currentLines.map((l, idx) => `
-    <tr><td>${l.code}</td><td>${l.name}</td><td>${l.qty}</td><td>${Number(l.price).toFixed(2)}</td><td><strong>${Number(l.total).toFixed(2)}</strong></td>
-    <td><button type="button" class="btn btn-sm btn-warning" onclick="editLine(${idx})">تعديل</button> <button type="button" class="btn btn-sm btn-danger" onclick="deleteLine(${idx})">حذف</button></td></tr>
+  const tbody = document.getElementById("docLinesBody");
+  if (!tbody) return;
+  tbody.innerHTML = currentLines.map((l, idx) => `
+    <tr class="swipe-line-row" data-idx="${idx}"
+        onpointerdown="startLineSwipe(event, ${idx})"
+        onpointermove="moveLineSwipe(event, ${idx})"
+        onpointerup="endLineSwipe(event, ${idx})"
+        onpointercancel="cancelLineSwipe(${idx})">
+      <td>${l.code}</td>
+      <td>
+        <div class="swipe-line-content">
+          <span>${l.name}</span>
+          <small class="swipe-hint-inline">← اسحب للحذف | اسحب لليمين لآخر سعر →</small>
+        </div>
+      </td>
+      <td><input type="number" min="0" step="1" class="line-inline-input" value="${l.qty}" onchange="updateLineInline(${idx}, 'qty', this.value)" /></td>
+      <td><input type="number" min="0" step="0.01" class="line-inline-input" value="${Number(l.price)}" onchange="updateLineInline(${idx}, 'price', this.value)" /></td>
+      <td><strong>${Number(l.total).toFixed(2)}</strong></td>
+      <td>
+        <div class="line-actions-mini">
+          <button type="button" class="btn btn-sm btn-warning" onclick="editLine(${idx})">تعديل</button>
+          <button type="button" class="btn btn-sm btn-outline" onclick="inspectLineLastPrice(${idx})">آخر سعر</button>
+          <button type="button" class="btn btn-sm btn-danger" onclick="deleteLine(${idx})">حذف</button>
+        </div>
+      </td>
+    </tr>
   `).join("");
+}
+
+const lineSwipeState = new Map();
+
+function startLineSwipe(e, idx) {
+  if (e.target && e.target.closest("button")) return;
+  const x = e.touches && e.touches[0] ? e.touches[0].clientX : e.clientX;
+  const y = e.touches && e.touches[0] ? e.touches[0].clientY : e.clientY;
+  lineSwipeState.set(idx, { startX: x, startY: y, currentX: x, pointerId: e.pointerId, lockedX: false });
+}
+
+function moveLineSwipe(e, idx) {
+  const st = lineSwipeState.get(idx);
+  if (!st) return;
+  if (st.pointerId !== undefined && e.pointerId !== undefined && st.pointerId !== e.pointerId) return;
+  const x = e.touches && e.touches[0] ? e.touches[0].clientX : e.clientX;
+  const y = e.touches && e.touches[0] ? e.touches[0].clientY : e.clientY;
+  const dx = x - st.startX;
+  const dy = y - st.startY;
+  if (!st.lockedX && Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+    st.lockedX = true;
+    try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch (_) {}
+  }
+  if (!st.lockedX) return;
+  st.currentX = x;
+  const row = e.currentTarget;
+  const clamped = Math.max(-120, Math.min(120, dx));
+  row.style.transform = `translateX(${clamped}px)`;
+  row.classList.toggle("swipe-del-preview", clamped < -35);
+  row.classList.toggle("swipe-price-preview", clamped > 35);
+}
+
+async function endLineSwipe(e, idx) {
+  const st = lineSwipeState.get(idx);
+  lineSwipeState.delete(idx);
+  const row = e.currentTarget;
+  if (row) {
+    try { row.releasePointerCapture?.(e.pointerId); } catch (_) {}
+    row.style.transform = "";
+    row.classList.remove("swipe-del-preview", "swipe-price-preview");
+  }
+  if (!st || !st.lockedX) return;
+  const x = e.changedTouches && e.changedTouches[0] ? e.changedTouches[0].clientX : (e.clientX || st.currentX);
+  const dx = x - st.startX;
+  if (dx <= -70) {
+    deleteLine(idx);
+  } else if (dx >= 70) {
+    await inspectLineLastPrice(idx);
+  }
+}
+
+function cancelLineSwipe(idx) {
+  lineSwipeState.delete(idx);
+}
+
+async function inspectLineLastPrice(idx) {
+  const line = currentLines[idx];
+  if (!line) return;
+  const cust = selectedCustomer || await findCustomerByInput(document.getElementById("docCustomerSearch")?.value || "");
+  if (!cust) {
+    alert("اختر العميل أولاً لمعرفة آخر سعر لهذا الصنف له.");
+    return;
+  }
+  const lastRec = await getCustomerLastItemPurchase(cust.code, cust.name, line.code, line.name, editingDocId);
+  const lastHint = document.getElementById("customerLastItemHint");
+  if (lastRec) {
+    const msg = `📌 آخر مرة أخذ فيها (${cust.name}) الصنف (${line.name}): بسعر ${Number(lastRec.price).toFixed(2)} (كمية ${lastRec.qty}) — بتاريخ ${lastRec.dateLabel} — فاتورة ${lastRec.docId}`;
+    if (lastHint) {
+      lastHint.innerHTML = msg;
+      lastHint.classList.remove("hidden");
+    }
+    alert(msg);
+  } else {
+    const msg = `ℹ️ لم يسبق للعميل (${cust.name}) أخذ الصنف (${line.name}) في السجل المسجل.`;
+    if (lastHint) {
+      lastHint.innerHTML = msg;
+      lastHint.classList.remove("hidden");
+    }
+    alert(msg);
+  }
 }
 function editLine(idx) {
   const l = currentLines[idx];
@@ -1525,7 +1628,57 @@ async function selectItemFromDD(code) {
   if (!item) return;
   hideAllSearchDropdowns();
   document.getElementById("itemSearch").value = `${item.code} - ${item.name}`;
-  await onItemSearchPreview();
+  await addItemObjectToList(item);
+}
+
+async function addSelectedItemToList() {
+  const item = await findItemByInput(document.getElementById("itemSearch").value);
+  if (!item) return alert("يجب اختيار صنف موجود في الداتا فقط");
+  await addItemObjectToList(item);
+}
+
+async function addItemObjectToList(item) {
+  const cust = selectedCustomer || await findCustomerByInput(document.getElementById("docCustomerSearch")?.value || "");
+  const lastRec = cust ? await getCustomerLastItemPurchase(cust.code, cust.name, item.code, item.name, editingDocId) : null;
+  const defaultPrice = lastRec ? Number(lastRec.price || 0) : Number(item.price || 0);
+
+  const idx = currentLines.findIndex((l) => String(l.code) === String(item.code));
+  if (idx < 0) {
+    currentLines.push({
+      code: item.code,
+      name: item.name,
+      qty: 1,
+      price: defaultPrice,
+      total: 1 * defaultPrice
+    });
+  }
+
+  const hint = document.getElementById("itemStockHint");
+  if (hint) hint.textContent = `المتاح بالمخزن حالياً: ${await getItemLiveStock(item.code, editingDocId)} قطعة`;
+
+  const lastHint = document.getElementById("customerLastItemHint");
+  if (lastHint && lastRec) {
+    lastHint.innerHTML = `📌 آخر مرة أخذها العميل: بسعر <strong>${Number(lastRec.price).toFixed(2)}</strong> (كمية ${lastRec.qty}) — بتاريخ <strong>${lastRec.dateLabel}</strong>`;
+    lastHint.classList.remove("hidden");
+  }
+
+  document.getElementById("itemSearch").value = "";
+  renderDocLines();
+  recalcDoc();
+}
+
+function updateLineInline(idx, field, val) {
+  const line = currentLines[idx];
+  if (!line) return;
+  const num = Number(val);
+  if (field === "qty") {
+    line.qty = Number.isFinite(num) && num >= 0 ? num : 0;
+  } else if (field === "price") {
+    line.price = Number.isFinite(num) && num >= 0 ? num : 0;
+  }
+  line.total = Number(line.qty || 0) * Number(line.price || 0);
+  renderDocLines();
+  recalcDoc();
 }
 
 
