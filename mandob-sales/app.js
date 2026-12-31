@@ -1368,7 +1368,14 @@ async function exportPDF() {
   pdf.addImage(imgData, "PNG", 0, 2, 80, imgH); pdf.save(`${lastSavedRecord.id}.pdf`); finishAndClearExport();
 }
 function closeModal(id) { document.getElementById(id).classList.add("hidden"); }
-window.addEventListener("DOMContentLoaded", () => { initApp().catch((e) => alert("خطأ في تشغيل شاشة المندوب: " + e.message)); });
+window.addEventListener("DOMContentLoaded", () => {
+  const home = document.getElementById("homeView");
+  if (home) home.classList.add("active");
+  initApp().catch((e) => {
+    console.error(e);
+    if (home) home.classList.add("active");
+  });
+});
 
 
 function buildA4SheetHTML(opts) {

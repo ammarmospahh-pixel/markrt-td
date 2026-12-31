@@ -30,8 +30,8 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .inv-name { cursor: pointer; font-weight: 700; flex: 1; font-size: 13px; }
 .inv-badge { font-size: 11px; color: var(--muted); display: block; }
 .main-content { flex: 1; padding: 20px; max-width: 1180px; margin: 0 auto; }
-.view { display: none; }
-.view.active { display: block; }
+.view { display: none !important; }
+.view.active { display: block !important; }
 .hero-card { background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 100%); color: #fff; border-radius: 16px; padding: 22px 24px; margin-bottom: 18px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
 .hero-card h1 { margin: 0 0 4px; font-size: 22px; font-weight: 800; }
 .hero-date { margin: 0; opacity: 0.9; font-size: 14px; }

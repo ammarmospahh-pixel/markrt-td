@@ -1,4 +1,4 @@
-const CACHE = "mandob-unified-v23";
+const CACHE = "mandob-unified-v24";
 const ASSETS = ["./", "./index.html", "./styles.css", "./app.js", "./manifest.json"];
 
 self.addEventListener("install", (e) => {
