@@ -212,6 +212,7 @@ async function initApp() {
 
   await refreshDatalists();
   await refreshSidebarAndCounters();
+  await renderHomeCustomersCards();
 }
 
 function updateNetStatus() {
@@ -434,6 +435,7 @@ function showView(viewId) {
   }
   if (viewId === "paymentView") resetPaymentForm();
   document.getElementById(viewId)?.classList.add("active");
+  if (viewId === "homeView") renderHomeCustomersCards();
 }
 
 async function openStatementView() { showView("statementView"); await renderStatement(); }
@@ -623,6 +625,7 @@ function finishAndClearExport() { closeModal("exportModal"); resetDocForm(); res
 async function refreshSidebarAndCounters() {
   const [invs, rets, pays] = await Promise.all([txGetAll("invoices"), txGetAll("returns"), txGetAll("payments")]);
   document.getElementById("invCount").textContent = invs.length;
+  if (typeof renderHomeCustomersCards === "function") renderHomeCustomersCards();
   document.getElementById("payCount").textContent = pays.length;
 
   const combined = [
@@ -1440,4 +1443,251 @@ async function selectItemFromDD(code) {
   hideAllSearchDropdowns();
   document.getElementById("itemSearch").value = `${item.code} - ${item.name}`;
   await onItemSearchPreview();
+}
+
+
+// =========================================================
+// بطاقات العملاء في الشاشة الرئيسية + طباعة كل فواتير العميل اليوم
+// =========================================================
+async function renderHomeCustomersCards() {
+  const grid = document.getElementById("homeCustomersGrid");
+  const countEl = document.getElementById("homeCustomersCount");
+  if (!grid) return;
+
+  const [customers, invoices, returns, payments] = await Promise.all([
+    txGetAll("customers"),
+    txGetAll("invoices"),
+    txGetAll("returns"),
+    txGetAll("payments")
+  ]);
+
+  const q = (document.getElementById("homeCustomerSearch")?.value || "").trim().toLowerCase();
+  const filtered = customers.filter((c) =>
+    !q ||
+    String(c.name || "").toLowerCase().includes(q) ||
+    String(c.code || "").toLowerCase().includes(q) ||
+    String(c.phone || "").toLowerCase().includes(q) ||
+    String(c.address || "").toLowerCase().includes(q)
+  );
+
+  if (countEl) {
+    countEl.textContent = `إجمالي العملاء: ${customers.length} | المعروض: ${filtered.length}`;
+  }
+
+  if (!filtered.length) {
+    grid.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:18px;color:#64748b;font-weight:700;">لا يوجد عملاء مطابقون للبحث</div>`;
+    return;
+  }
+
+  grid.innerHTML = filtered.map((c) => {
+    const code = String(c.code || "");
+    // الحساب السابق الثابت قبل أي عملية (الرصيد الافتتاحي المخزن للعميل)
+    const fixedPrevBalance = Number(c.prevBalance || 0);
+
+    let lastBalance = fixedPrevBalance;
+    let todayDocsCount = 0;
+
+    invoices.forEach((inv) => {
+      if (String(inv.customer?.code) === code) {
+        lastBalance += Number(inv.net || 0) - (Number(inv.payCash || 0) + Number(inv.payBank || 0));
+        todayDocsCount++;
+      }
+    });
+    returns.forEach((ret) => {
+      if (String(ret.customer?.code) === code) {
+        lastBalance -= Number(ret.net || 0) - (Number(ret.payCash || 0) + Number(ret.payBank || 0));
+        todayDocsCount++;
+      }
+    });
+    payments.forEach((pay) => {
+      if (String(pay.customer?.code) === code) {
+        lastBalance -= Number(pay.payCash || 0) + Number(pay.payBank || 0);
+        todayDocsCount++;
+      }
+    });
+
+    const safeCode = code.replace(/'/g, "\'");
+    return `
+      <div class="cust-info-card">
+        <div class="cust-card-top">
+          <div class="cust-card-name">${c.name || "-"}</div>
+          <span class="cust-card-code">#${code}</span>
+        </div>
+        <div class="cust-card-meta">
+          <span>📞 ${c.phone || "بدون هاتف"}</span>
+          <span>📍 ${c.address || "بدون عنوان"}</span>
+          <span>🧾 حركات اليوم: <strong>${todayDocsCount}</strong></span>
+        </div>
+        <div class="cust-balances-row">
+          <div class="cust-bal-box">
+            <span>الحساب السابق (ثابت)</span>
+            <strong>${fixedPrevBalance.toFixed(2)}</strong>
+          </div>
+          <div class="cust-bal-box final">
+            <span>آخر حساب للعميل</span>
+            <strong>${lastBalance.toFixed(2)}</strong>
+          </div>
+        </div>
+        <div class="cust-card-actions">
+          <button type="button" class="btn btn-primary" onclick="printCustomerTodayDocsA4('${safeCode}')">📄 طباعة فواتيره (A4 احترافي)</button>
+          <button type="button" class="btn btn-dark" onclick="printCustomerTodayDocsThermal('${safeCode}')">🖨️ طباعة بالبرنتر (${todayDocsCount})</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function getCustomerTodaySortedDocs(customerCode) {
+  const customers = await txGetAll("customers");
+  const cust = customers.find((c) => String(c.code) === String(customerCode));
+  if (!cust) throw new Error("العميل غير موجود");
+
+  const all = await buildSortedTransactions();
+  const docs = all.filter((r) => String(r.customer?.code) === String(customerCode));
+  return { cust, docs };
+}
+
+async function buildSingleCustomerCardsHTML(cust, docs) {
+  const sess = getUnifiedSession();
+  let running = Number(cust.prevBalance || 0);
+  const typeTitleMap = {
+    sale: "فاتورة مبيعات",
+    return: "إشعار مرتجع عميل",
+    payment: "إيصال سداد عميل"
+  };
+
+  const cards = docs.map((r) => {
+    const prevBal = running;
+    const net = Number(r.net || 0);
+    const cash = Number(r.payCash || 0);
+    const bank = Number(r.payBank || 0);
+    const paid = cash + bank;
+
+    if (r.type === "sale") running = prevBal + net - paid;
+    else if (r.type === "return") running = prevBal - net + paid;
+    else running = prevBal - paid;
+
+    const lines = Array.isArray(r.lines) ? r.lines : [];
+    const linesRowsHTML = lines.length
+      ? lines.map((l) => `
+          <tr>
+            <td style="text-align:right;">${l.name || "-"}</td>
+            <td>${Number(l.qty || 0)}</td>
+            <td>${Number(l.price || 0).toFixed(2)}</td>
+            <td><strong>${Number(l.total || 0).toFixed(2)}</strong></td>
+          </tr>
+        `).join("")
+      : `
+          <tr>
+            <td style="text-align:right;">${r.note || "تحصيل / سداد نقدي وبنكي"}</td>
+            <td>-</td>
+            <td>-</td>
+            <td><strong>${paid.toFixed(2)}</strong></td>
+          </tr>
+        `;
+
+    const netLabel = r.type === "return" ? "صافي المرتجع:" : (r.type === "payment" ? "إجمالي السداد:" : "صافي الفاتورة:");
+    const netValue = r.type === "payment" ? paid : net;
+
+    return `
+      <div class="stmt-invoice-card">
+        <div class="stmt-inv-head">
+          <h3>${typeTitleMap[r.type] || r.kind || "مستند"}</h3>
+          <div class="stmt-inv-sub">رقم المستند: ${r.id || "-"} | المندوب: ${r.repName || sess?.name || "-"}</div>
+        </div>
+        <div class="stmt-inv-meta">
+          <div><strong>التاريخ:</strong> ${r.date || todayFixed()}</div>
+          <div><strong>العميل:</strong> ${cust.name} (${cust.code})</div>
+        </div>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th style="text-align:right;">الصنف</th>
+              <th>كمية</th>
+              <th>سعر</th>
+              <th>إجمالي</th>
+            </tr>
+          </thead>
+          <tbody>${linesRowsHTML}</tbody>
+        </table>
+        <div class="stmt-inv-summary">
+          <div class="stmt-inv-sum-row"><span>الحساب السابق:</span><span>${prevBal.toFixed(2)}</span></div>
+          <div class="stmt-inv-sum-row"><span>${netLabel}</span><span>${netValue.toFixed(2)}</span></div>
+          <div class="stmt-inv-sum-row"><span>سداد نقدي:</span><span>${cash.toFixed(2)}</span></div>
+          <div class="stmt-inv-sum-row"><span>سداد بنكي:</span><span>${bank.toFixed(2)}</span></div>
+          <div class="stmt-inv-total-bar"><span>الرصيد المتبقي الحالي:</span><span>${running.toFixed(2)}</span></div>
+        </div>
+      </div>
+    `;
+  });
+
+  return `
+    <div dir="rtl" class="stmt-cards-wrapper">
+      <div style="border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:12px;">
+        <h2 style="margin:0 0 4px;">فواتير ومعاملات العميل اليوم: ${cust.name} (${cust.code})</h2>
+        <div style="font-size:12px;color:#475569;">
+          المندوب: ${sess?.name || "-"} (${sess?.id || "-"}) | التاريخ: ${todayFixed()} |
+          الحساب السابق الثابت: <strong>${Number(cust.prevBalance || 0).toFixed(2)}</strong> |
+          آخر حساب: <strong>${running.toFixed(2)}</strong>
+        </div>
+      </div>
+      <div class="stmt-cards-stack">${cards.join("")}</div>
+    </div>
+  `;
+}
+
+// طباعة كل فواتير العميل اليوم دفعة واحدة بنموذج A4 احترافي
+async function printCustomerTodayDocsA4(customerCode) {
+  try {
+    const { cust, docs } = await getCustomerTodaySortedDocs(customerCode);
+    if (!docs.length) {
+      alert(`لا توجد فواتير أو حركات مسجلة اليوم للعميل: ${cust.name}`);
+      return;
+    }
+    const html = await buildSingleCustomerCardsHTML(cust, docs);
+    await renderHTMLToA4PDF(html, `customer_${cust.code}_${todayISO()}_A4.pdf`);
+  } catch (err) {
+    alert(err.message || "تعذر طباعة فواتير العميل A4");
+  }
+}
+
+// طباعة كل فواتير العميل اليوم دفعة واحدة بالبرنتر الحراري (BLE مباشر أو نافذة الإيصالات)
+async function printCustomerTodayDocsThermal(customerCode) {
+  try {
+    const { cust, docs } = await getCustomerTodaySortedDocs(customerCode);
+    if (!docs.length) {
+      alert(`لا توجد فواتير أو حركات مسجلة اليوم للعميل: ${cust.name}`);
+      return;
+    }
+
+    // بناء بيانات الرصيد التراكمي لكل مستند قبل طباعته
+    let running = Number(cust.prevBalance || 0);
+    const enrichedDocs = docs.map((r) => {
+      const prevBal = running;
+      const net = Number(r.net || 0);
+      const cash = Number(r.payCash || 0);
+      const bank = Number(r.payBank || 0);
+      const paid = cash + bank;
+      if (r.type === "sale") running = prevBal + net - paid;
+      else if (r.type === "return") running = prevBal - net + paid;
+      else running = prevBal - paid;
+      return { ...r, prevBalance: prevBal, remaining: running, remainingAfter: running };
+    });
+
+    // إذا كان البرنتر متصل BLE نطبع الفواتير بالتتابع مباشرة
+    if (printerCharacteristic && printerDevice && printerDevice.gatt && printerDevice.gatt.connected) {
+      for (const doc of enrichedDocs) {
+        await printReceiptDirectBLE(doc);
+        await new Promise((res) => setTimeout(res, 250));
+      }
+      alert(`تمت طباعة (${enrichedDocs.length}) مستند للعميل ${cust.name} على البرنتر.`);
+      return;
+    }
+
+    // إذا لم يكن متصلاً بـ BLE: نعرض كل إيصالات العميل تحت بعضها للطباعة الحرارية دفعة واحدة
+    const receiptsHTML = enrichedDocs.map((doc) => `<div style="margin-bottom:14px;border-bottom:2px dashed #000;padding-bottom:10px;">${buildReceiptHTML(doc)}</div>`).join("");
+    triggerPrintMode("print-receipt", receiptsHTML);
+  } catch (err) {
+    alert(err.message || "تعذر طباعة فواتير العميل بالبرنتر");
+  }
 }
