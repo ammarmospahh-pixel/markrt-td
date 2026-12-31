@@ -599,9 +599,19 @@ async function addOrUpdateLineItem() {
   renderDocLines(); recalcDoc();
 }
 function renderDocLines() {
-  document.getElementById("docLinesBody").innerHTML = currentLines.map((l, idx) => `
-    <tr><td>${l.code}</td><td>${l.name}</td><td>${l.qty}</td><td>${Number(l.price).toFixed(2)}</td><td><strong>${Number(l.total).toFixed(2)}</strong></td>
-    <td><button type="button" class="btn btn-sm btn-warning" onclick="editLine(${idx})">تعديل</button> <button type="button" class="btn btn-sm btn-danger" onclick="deleteLine(${idx})">حذف</button></td></tr>
+  const tbody = document.getElementById("docLinesBody");
+  if (!tbody) return;
+  tbody.innerHTML = currentLines.map((l, idx) => `
+    <tr>
+      <td>${l.code}</td>
+      <td><strong>${l.name}</strong></td>
+      <td><input type="number" min="0" step="1" class="line-inline-input" value="${l.qty}" onchange="updateLineInline(${idx}, 'qty', this.value)" /></td>
+      <td><input type="number" min="0" step="0.01" class="line-inline-input" value="${Number(l.price)}" onchange="updateLineInline(${idx}, 'price', this.value)" /></td>
+      <td><strong>${Number(l.total).toFixed(2)}</strong></td>
+      <td>
+        <button type="button" class="btn btn-sm btn-danger" onclick="deleteLine(${idx})">حذف</button>
+      </td>
+    </tr>
   `).join("");
 }
 function editLine(idx) {
@@ -1525,7 +1535,57 @@ async function selectItemFromDD(code) {
   if (!item) return;
   hideAllSearchDropdowns();
   document.getElementById("itemSearch").value = `${item.code} - ${item.name}`;
-  await onItemSearchPreview();
+  await addItemObjectToList(item);
+}
+
+async function addSelectedItemToList() {
+  const item = await findItemByInput(document.getElementById("itemSearch").value);
+  if (!item) return alert("يجب اختيار صنف موجود في الداتا فقط");
+  await addItemObjectToList(item);
+}
+
+async function addItemObjectToList(item) {
+  const cust = selectedCustomer || await findCustomerByInput(document.getElementById("docCustomerSearch")?.value || "");
+  const lastRec = cust ? await getCustomerLastItemPurchase(cust.code, cust.name, item.code, item.name, editingDocId) : null;
+  const defaultPrice = lastRec ? Number(lastRec.price || 0) : Number(item.price || 0);
+
+  const idx = currentLines.findIndex((l) => String(l.code) === String(item.code));
+  if (idx < 0) {
+    currentLines.push({
+      code: item.code,
+      name: item.name,
+      qty: 1,
+      price: defaultPrice,
+      total: 1 * defaultPrice
+    });
+  }
+
+  const hint = document.getElementById("itemStockHint");
+  if (hint) hint.textContent = `المتاح بالمخزن حالياً: ${await getItemLiveStock(item.code, editingDocId)} قطعة`;
+
+  const lastHint = document.getElementById("customerLastItemHint");
+  if (lastHint && lastRec) {
+    lastHint.innerHTML = `📌 آخر مرة أخذها العميل: بسعر <strong>${Number(lastRec.price).toFixed(2)}</strong> (كمية ${lastRec.qty}) — بتاريخ <strong>${lastRec.dateLabel}</strong>`;
+    lastHint.classList.remove("hidden");
+  }
+
+  document.getElementById("itemSearch").value = "";
+  renderDocLines();
+  recalcDoc();
+}
+
+function updateLineInline(idx, field, val) {
+  const line = currentLines[idx];
+  if (!line) return;
+  const num = Number(val);
+  if (field === "qty") {
+    line.qty = Number.isFinite(num) && num >= 0 ? num : 0;
+  } else if (field === "price") {
+    line.price = Number.isFinite(num) && num >= 0 ? num : 0;
+  }
+  line.total = Number(line.qty || 0) * Number(line.price || 0);
+  renderDocLines();
+  recalcDoc();
 }
 
 
