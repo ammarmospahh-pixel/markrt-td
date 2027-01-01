@@ -330,7 +330,7 @@ function canvasToEscPosRaster(canvas) {
 
   const initCmd = new Uint8Array([0x1b, 0x40]); // ESC @
   const headerCmd = new Uint8Array([0x1d, 0x76, 0x30, 0x00, xL, xH, yL, yH]); // GS v 0
-  const feedCutCmd = new Uint8Array([0x1b, 0x64, 0x04, 0x1d, 0x56, 0x42, 0x00]); // feed + partial cut
+  const feedCutCmd = new Uint8Array([]);
 
   const out = new Uint8Array(initCmd.length + headerCmd.length + raster.length + feedCutCmd.length);
   out.set(initCmd, 0);
@@ -406,7 +406,7 @@ function trimCanvasVerticalWhitespace(canvas, threshold = 245) {
   while (top < height && !rowHasInk(top)) top++;
   while (bottom > top && !rowHasInk(bottom)) bottom--;
 
-  const pad = 10;
+  const pad = 2;
   const sy = Math.max(0, top - pad);
   const sh = Math.max(1, Math.min(height - sy, bottom - top + pad * 2));
 
@@ -440,7 +440,15 @@ async function printReceiptDirectBLE(rec) {
 
     let canvas;
     try {
-      const rawCanvas = await html2canvas(area.firstElementChild, { scale: 1.5, backgroundColor: "#ffffff", useCORS: true });
+      const targetEl = area.firstElementChild;
+      const exactH = Math.ceil(targetEl.getBoundingClientRect().height || targetEl.scrollHeight || 400);
+      const rawCanvas = await html2canvas(targetEl, {
+        scale: 1.5,
+        height: exactH,
+        windowHeight: exactH,
+        backgroundColor: "#ffffff",
+        useCORS: true
+      });
       canvas = trimCanvasVerticalWhitespace(rawCanvas);
     } finally {
       area.style.display = "";
@@ -452,7 +460,7 @@ async function printReceiptDirectBLE(rec) {
 
     showPrintLoading("جاري الإرسال المباشر للبرنتر...");
     const escBytes = canvasToEscPosRaster(canvas);
-    const tail = new Uint8Array([0x1b, 0x64, 0x03, 0x1d, 0x56, 0x42, 0x00]);
+    const tail = new Uint8Array([0x0a]);
     const combined = new Uint8Array(escBytes.length + tail.length);
     combined.set(escBytes, 0);
     combined.set(tail, escBytes.length);
