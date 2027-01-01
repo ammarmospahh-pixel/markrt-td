@@ -6,10 +6,10 @@
   <meta name="theme-color" content="#0b1120" />
   <title>نظام المندوب الاحترافي</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css?v=19-13" />
+  <link rel="stylesheet" href="styles.css?v=19-27" />
   <script defer src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
-  <script defer src="app.js?v=19-13"></script>
+  <script defer src="app.js?v=19-27"></script>
 </head>
 <body>
   <header class="topbar">
@@ -23,7 +23,7 @@
     </div>
 
     <div class="topbar-group topbar-actions">
-      <button type="button" class="btn btn-download btn-sm" onclick="openSyncConfirmModal('download')">⬇️ تحميل البيانات</button>
+      <button type="button" class="btn btn-download btn-sm" onclick="startDirectDownloadSync()">⬇️ تحميل البيانات</button>
       <button type="button" class="btn btn-upload btn-sm" onclick="openSyncConfirmModal('upload')">⬆️ رفع البيانات</button>
       <button type="button" class="btn btn-outline-light btn-sm" onclick="openRepReconcileView()">⚖️ جرد عهدة المندوب</button>
       <button type="button" id="settingsTopBtn" class="btn btn-settings btn-sm" onclick="showView('settingsView')">⚙️ إعداد النظام</button>
@@ -248,26 +248,20 @@
 
         <div class="card">
           <h3 class="card-subtitle">إضافة أصناف الفاتورة</h3>
-          <div class="grid-4">
-            <div>
-              <label>الصنف (كود أو اسم)</label>
-              <div class="search-dd-wrap">
+          <div class="item-picker-bar">
+            <div class="item-picker-search">
+              <!-- <label>بحث سريع عن صنف</label> -->
+              <!-- <div class="search-dd-wrap">
                 <input id="itemSearch" type="text" autocomplete="off" placeholder="ابحث بالكود أو اسم الصنف..." oninput="filterItemDropdown()" onfocus="filterItemDropdown()" onchange="onItemSearchPreview()" />
                 <div id="itemDropdown" class="search-dd-list hidden"></div>
-              </div>
+              </div> -->
               <div id="itemStockHint" class="hint-text"></div>
               <div id="customerLastItemHint" class="last-item-hint hidden"></div>
             </div>
-            <div>
-              <label>الكمية (قطعة)</label>
-              <input id="itemQty" type="number" min="1" step="1" value="1" />
-            </div>
-            <div>
-              <label>السعر (للوحدة)</label>
-              <input id="itemPrice" type="number" min="0" step="0.01" value="0" />
-            </div>
-            <div>
-              <button type="button" class="btn btn-primary full-w" onclick="addOrUpdateLineItem()">+ إضافة / تحديث</button>
+            <input id="itemQty" type="number" min="1" step="1" value="1" class="hidden" aria-hidden="true" />
+            <input id="itemPrice" type="number" min="0" step="0.01" value="0" class="hidden" aria-hidden="true" />
+            <div class="item-picker-btn">
+              <button type="button" class="btn btn-primary full-w" onclick="openCatalogPickerModal()">+ إضافة / تحديث</button>
             </div>
           </div>
 
@@ -310,7 +304,12 @@
             <button type="button" class="btn btn-success btn-lg" onclick="openSaveDocModal()">💾 حفظ الفاتورة</button>
             <button type="button" class="btn btn-outline" onclick="resetDocForm()">تصفير الشاشة</button>
           </div>
-        </div>
+        
+          <div class="mt">
+            <label>ملاحظة الفاتورة</label>
+            <input id="docNote" type="text" placeholder="أدخل ملاحظة في نهاية الفاتورة..." oninput="saveDocDraft()" />
+          </div>
+</div>
       </section>
 
       <section id="paymentView" class="view">
@@ -553,6 +552,24 @@
       </div>
     </div>
   </div>
+
+
+<div id="catalogPickerModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeCatalogPickerModal()">
+  <div class="modal-card catalog-modal-card" role="dialog" aria-modal="true" aria-labelledby="catalogModalTitle">
+    <div class="catalog-modal-head">
+      <div>
+        <h3 id="catalogModalTitle" style="margin:0;">كتالوج المنتجات</h3>
+        <div id="catalogModalSub" class="hint-text">اضغط على أي منتج لإضافته مباشرة إلى الفاتورة</div>
+      </div>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="closeCatalogPickerModal()">✕ إغلاق</button>
+    </div>
+    <div class="catalog-search-row">
+      <input id="catalogSearchInput" type="text" autocomplete="off" placeholder="ابحث باسم المنتج أو الكود..." oninput="renderCatalogPickerList()" />
+      <span id="catalogCountBadge" class="chip">0 صنف</span>
+    </div>
+    <div id="catalogPickerGrid" class="catalog-grid"></div>
+  </div>
+</div>
 
 </body>
 </html>

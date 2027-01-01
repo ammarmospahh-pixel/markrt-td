@@ -1,6 +1,6 @@
 const DB_NAME = "MandobOfflineDB_Unified";
-const DB_VERSION = 1;
-const STORES = ["customers", "items", "invoices", "returns", "payments", "settings"];
+const DB_VERSION = 2;
+const STORES = ["customers", "items", "invoices", "returns", "payments", "settings", "drafts"];
 let db = null;
 let useMemFallback = false;
 const memStore = Object.fromEntries(STORES.map((s) => [s, new Map()]));
@@ -129,9 +129,11 @@ function txDelete(store, id) {
 }
 
 function txClear(store) {
+  if (!memStore[store]) memStore[store] = new Map();
   memStore[store].clear();
   writeLSStore(store, []);
   if (useMemFallback || !db) return Promise.resolve();
+  if (!db.objectStoreNames || !db.objectStoreNames.contains(store)) return Promise.resolve();
   return new Promise((resolve) => {
     try {
       const t = db.transaction(store, "readwrite").objectStore(store).clear();
@@ -656,8 +658,8 @@ async function onItemSearchPreview() {
 
   // تعبئة السعر الافتراضي للصنف إن وُجد وكان السعر الحالي 0
   const priceInp = document.getElementById("itemPrice");
-  if (priceInp && Number(priceInp.value || 0) === 0 && Number(item.price || 0) > 0) {
-    priceInp.value = Number(item.price);
+  if (priceInp) {
+    priceInp.value = Number(item.price || 0);
   }
 
   // إظهار آخر مرة أخذ فيها هذا العميل نفس الصنف (السعر + التاريخ + رقم الفاتورة)
@@ -718,7 +720,7 @@ function updateLineCell(idx, field, val, trEl) {
   recalcDoc();
 }
 
-function deleteLine(idx) { currentLines.splice(idx, 1); renderDocLines(); recalcDoc(); }
+function deleteLine(idx) { currentLines.splice(idx, 1); renderDocLines(); recalcDoc(); saveDocDraft(); }
 function calcDocTotals() {
   const sub = currentLines.reduce((s, l) => s + l.total, 0);
   const discCash = Number(document.getElementById("discCash").value || 0);
@@ -728,16 +730,18 @@ function calcDocTotals() {
   return { sub, discCash, discPct, discValue: sub - net, net };
 }
 
-const DOC_DRAFT_KEY = "mandob_doc_draft_v1";
+const DOC_DRAFT_ID = "active_doc_draft";
 
-function saveDocDraft() {
+async function saveDocDraft() {
   try {
     const mode = document.getElementById("docMode")?.value || "sale";
     const custText = document.getElementById("docCustomerSearch")?.value || "";
     const discCash = document.getElementById("discCash")?.value || 0;
     const discPct = document.getElementById("discPct")?.value || 0;
     const note = document.getElementById("docNote")?.value || "";
+    const activeView = document.querySelector(".view.active")?.id || "";
     const payload = {
+      id: DOC_DRAFT_ID,
       editingDocId,
       docMode: mode,
       selectedCustomer,
@@ -746,22 +750,33 @@ function saveDocDraft() {
       discCash,
       discPct,
       note,
+      activeView,
       savedAt: Date.now()
     };
-    localStorage.setItem(DOC_DRAFT_KEY, JSON.stringify(payload));
+    await txPut("drafts", payload);
   } catch (_) {}
 }
 
-function clearDocDraft() {
-  try { localStorage.removeItem(DOC_DRAFT_KEY); } catch (_) {}
+async function clearDocDraft() {
+  try {
+    if (memStore.drafts) memStore.drafts.delete(DOC_DRAFT_ID);
+    if (!useMemFallback && db && db.objectStoreNames.contains("drafts")) {
+      await new Promise((resolve) => {
+        try {
+          const req = db.transaction("drafts", "readwrite").objectStore("drafts").delete(DOC_DRAFT_ID);
+          req.onsuccess = () => resolve();
+          req.onerror = () => resolve();
+        } catch (_) { resolve(); }
+      });
+    }
+  } catch (_) {}
 }
 
 async function restoreDocDraftIfAny() {
   try {
-    const raw = localStorage.getItem(DOC_DRAFT_KEY);
-    if (!raw) return false;
-    const d = JSON.parse(raw);
-    if (!d || (!Array.isArray(d.currentLines) || !d.currentLines.length) && !d.selectedCustomer && !d.note) return false;
+    const drafts = await txGetAll("drafts");
+    const d = drafts.find((x) => x.id === DOC_DRAFT_ID);
+    if (!d || ((!Array.isArray(d.currentLines) || !d.currentLines.length) && !d.selectedCustomer && !d.note)) return false;
     editingDocId = d.editingDocId || null;
     const modeEl = document.getElementById("docMode");
     if (modeEl && d.docMode) modeEl.value = d.docMode;
@@ -774,6 +789,9 @@ async function restoreDocDraftIfAny() {
     const nt = document.getElementById("docNote"); if (nt) nt.value = d.note || "";
     renderDocLines();
     await recalcDoc();
+    if (d.activeView === "docView") {
+      showView("docView");
+    }
     return true;
   } catch (_) {
     return false;
@@ -953,6 +971,36 @@ async function saveSettings(e) {
   await txPut("settings", { id: "config", scriptUrl: document.getElementById("cfgScriptUrl").value.trim(), secret: document.getElementById("cfgSecret").value });
   alert("تم حفظ الإعدادات"); showView("homeView");
 }
+
+async function resetAppAndReload(afterMsg = "") {
+  try {
+    if ("caches" in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+    if ("serviceWorker" in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    }
+  } catch (_) {}
+  try {
+    sessionStorage.setItem("mandob_post_reset_msg", afterMsg || "تم تحديث البيانات وإعادة تشغيل البرنامج بنجاح");
+  } catch (_) {}
+  const url = new URL(location.href);
+  url.searchParams.set("_r", String(Date.now()));
+  location.replace(url.toString());
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  try {
+    const msg = sessionStorage.getItem("mandob_post_reset_msg");
+    if (msg) {
+      sessionStorage.removeItem("mandob_post_reset_msg");
+      setTimeout(() => alert(msg), 250);
+    }
+  } catch (_) {}
+});
+
 async function downloadMasterData() {
   const cfg = await getActiveConfig();
   if (!cfg.scriptUrl) return alert("اضبط رابط السكربت أولاً");
@@ -962,11 +1010,12 @@ async function downloadMasterData() {
       fetch(`${cfg.scriptUrl}${sep}action=customers&secret=${encodeURIComponent(cfg.secret)}`).then((r) => r.json()),
       fetch(`${cfg.scriptUrl}${sep}action=items&secret=${encodeURIComponent(cfg.secret)}`).then((r) => r.json())
     ]);
-    await txClear("customers"); await txClear("items");
+    await Promise.all(["customers","items","invoices","returns","payments","item_history","drafts"].map((s) => txClear(s))); clearDocDraft();
     for (const r of (cRes.rows || [])) await txPut("customers", { id: String(r[0]), code: String(r[0]), name: String(r[1] || ""), prevBalance: Number(r[2] || 0), phone: String(r[3] || ""), address: String(r[4] || "") });
-    for (const r of (iRes.rows || [])) await txPut("items", { id: String(r[0]), code: String(r[0]), name: String(r[1] || ""), stock: Number(r[3] || 0), price: Number(r[4] || 0) });
+    for (const r of (iRes.rows || [])) await txPut("items", { id: String(r[0]), code: String(r[0]), name: String(r[1] || ""), price: Number(r[2] || 0), stock: Number(r[3] || 0) });
     await syncItemHistoryFromCloud(false);
-    await refreshDatalists(); alert("تم تحميل وتحديث بيانات العملاء والأصناف وسجل الأسعار بنجاح");
+    if (cfg.scriptUrl) await txPut("settings", { id: "config", scriptUrl: cfg.scriptUrl, secret: cfg.secret || "" });
+    await resetAppAndReload("تم حذف القديم وتحديث البيانات وإعادة تشغيل البرنامج بنجاح");
   } catch (_) { alert("تعذر التحميل، تأكد من الاتصال والرابط وكلمة السر"); }
 }
 async function uploadAndArchiveData() {
@@ -996,13 +1045,313 @@ function openResetModal() {
     Promise.all(STORES.map(txClear)).then(() => location.reload());
   }
 }
+
+const STORE_URL = "https://ammarmospahh-pixel.github.io/my-store/";
+
+// مولّد QR حقيقي (Version 3-L / Mode Byte) بدون إنترنت + رسم SVG/Canvas مضمون
+const QR_ENCODE_HELPER = (() => {
+  // GF(256) arithmetic for Reed-Solomon ECC (primitive polynomial 0x11d)
+  const EXP = new Uint8Array(512);
+  const LOG = new Uint8Array(256);
+  let x = 1;
+  for (let i = 0; i < 255; i++) {
+    EXP[i] = x;
+    LOG[x] = i;
+    x <<= 1;
+    if (x & 0x100) x ^= 0x11d;
+  }
+  for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+
+  function gfMul(a, b) {
+    if (a === 0 || b === 0) return 0;
+    return EXP[LOG[a] + LOG[b]];
+  }
+
+  function rsGeneratorPoly(ecLen) {
+    let poly = [1];
+    for (let i = 0; i < ecLen; i++) {
+      const next = new Array(poly.length + 1).fill(0);
+      for (let j = 0; j < poly.length; j++) {
+        next[j] ^= poly[j];
+        next[j + 1] ^= gfMul(poly[j], EXP[i]);
+      }
+      poly = next;
+    }
+    return poly;
+  }
+
+  function rsComputeECC(data, ecLen) {
+    const gen = rsGeneratorPoly(ecLen);
+    const ecc = new Array(ecLen).fill(0);
+    for (let i = 0; i < data.length; i++) {
+      const factor = data[i] ^ ecc[0];
+      ecc.shift();
+      ecc.push(0);
+      for (let j = 0; j < ecLen; j++) {
+        ecc[j] ^= gfMul(gen[j + 1], factor);
+      }
+    }
+    return ecc;
+  }
+
+  // Select smallest QR version (1..10, ECC Level L) that fits byte length
+  const SPECS = [
+    null,
+    { size: 21, total: 26, ec: 7,  cap: 17 },
+    { size: 25, total: 44, ec: 10, cap: 32 },
+    { size: 29, total: 70, ec: 15, cap: 53 },
+    { size: 33, total: 100, ec: 20, cap: 78 },
+    { size: 37, total: 134, ec: 26, cap: 106 },
+    { size: 41, total: 172, ec: 18, cap: 134, blocks: 2 },
+    { size: 45, total: 196, ec: 22, cap: 154, blocks: 2 },
+    { size: 49, total: 242, ec: 24, cap: 192, blocks: 2 },
+    { size: 53, total: 292, ec: 30, cap: 230, blocks: 2 },
+    { size: 57, total: 346, ec: 18, cap: 271, blocks: 4 }
+  ];
+
+  const ALIGN = {
+    2: [6, 18],
+    3: [6, 22],
+    4: [6, 26],
+    5: [6, 30],
+    6: [6, 34],
+    7: [6, 22, 38],
+    8: [6, 24, 42],
+    9: [6, 26, 46],
+    10: [6, 28, 50]
+  };
+
+  function buildMatrix(text) {
+    const bytes = Array.from(new TextEncoder().encode(String(text || "")));
+    let ver = 1;
+    while (ver < SPECS.length && bytes.length > SPECS[ver].cap) ver++;
+    if (ver >= SPECS.length) ver = SPECS.length - 1;
+    const spec = SPECS[ver];
+    const n = spec.size;
+    const blocks = spec.blocks || 1;
+    const dataTotal = spec.total - spec.ec * blocks;
+
+    // Bit stream: 0100 (byte mode) + 8-bit count + bytes + terminator + pad
+    const bits = [];
+    const pushBits = (val, len) => {
+      for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
+    };
+    pushBits(0b0100, 4);
+    pushBits(Math.min(bytes.length, spec.cap), 8);
+    for (let i = 0; i < Math.min(bytes.length, spec.cap); i++) pushBits(bytes[i], 8);
+    const maxBits = dataTotal * 8;
+    pushBits(0, Math.min(4, maxBits - bits.length));
+    while (bits.length % 8 !== 0) bits.push(0);
+
+    const codewords = [];
+    for (let i = 0; i < bits.length; i += 8) {
+      let b = 0;
+      for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
+      codewords.push(b);
+    }
+    const pads = [0xec, 0x11];
+    let pi = 0;
+    while (codewords.length < dataTotal) {
+      codewords.push(pads[pi++ % 2]);
+    }
+
+    // Split into blocks & compute ECC
+    const dataBlocks = [];
+    const eccBlocks = [];
+    let offset = 0;
+    for (let b = 0; b < blocks; b++) {
+      const remBlocks = blocks - b;
+      const bLen = Math.floor((dataTotal - offset) / remBlocks);
+      const chunk = codewords.slice(offset, offset + bLen);
+      offset += bLen;
+      dataBlocks.push(chunk);
+      eccBlocks.push(rsComputeECC(chunk, spec.ec));
+    }
+
+    const finalCW = [];
+    const maxDataLen = Math.max(...dataBlocks.map((d) => d.length));
+    for (let i = 0; i < maxDataLen; i++) {
+      for (let b = 0; b < blocks; b++) {
+        if (i < dataBlocks[b].length) finalCW.push(dataBlocks[b][i]);
+      }
+    }
+    for (let i = 0; i < spec.ec; i++) {
+      for (let b = 0; b < blocks; b++) {
+        finalCW.push(eccBlocks[b][i]);
+      }
+    }
+
+    const finalBits = [];
+    for (const cw of finalCW) {
+      for (let i = 7; i >= 0; i--) finalBits.push((cw >> i) & 1);
+    }
+
+    const grid = Array.from({ length: n }, () => Array(n).fill(false));
+    const reserved = Array.from({ length: n }, () => Array(n).fill(false));
+
+    const placeFinder = (r0, c0) => {
+      for (let r = -1; r <= 7; r++) {
+        for (let c = -1; c <= 7; c++) {
+          const rr = r0 + r, cc = c0 + c;
+          if (rr < 0 || rr >= n || cc < 0 || cc >= n) continue;
+          reserved[rr][cc] = true;
+          const inBox = r >= 0 && r <= 6 && c >= 0 && c <= 6;
+          const border = r === 0 || r === 6 || c === 0 || c === 6;
+          const center = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+          grid[rr][cc] = inBox && (border || center);
+        }
+      }
+    };
+    placeFinder(0, 0);
+    placeFinder(0, n - 7);
+    placeFinder(n - 7, 0);
+
+    // Alignment patterns
+    if (ALIGN[ver]) {
+      const coords = ALIGN[ver];
+      for (const r0 of coords) {
+        for (const c0 of coords) {
+          if ((r0 < 9 && c0 < 9) || (r0 < 9 && c0 > n - 10) || (r0 > n - 10 && c0 < 9)) continue;
+          for (let r = -2; r <= 2; r++) {
+            for (let c = -2; c <= 2; c++) {
+              const rr = r0 + r, cc = c0 + c;
+              reserved[rr][cc] = true;
+              grid[rr][cc] = Math.abs(r) === 2 || Math.abs(c) === 2 || (r === 0 && c === 0);
+            }
+          }
+        }
+      }
+    }
+
+    // Timing patterns
+    for (let i = 8; i < n - 8; i++) {
+      const val = i % 2 === 0;
+      grid[6][i] = val; reserved[6][i] = true;
+      grid[i][6] = val; reserved[i][6] = true;
+    }
+
+    // Dark module
+    grid[n - 8][8] = true;
+    reserved[n - 8][8] = true;
+
+    // Reserve format info areas
+    for (let i = 0; i < 9; i++) {
+      if (i < n) { reserved[8][i] = true; reserved[i][8] = true; }
+    }
+    for (let i = 0; i < 8; i++) {
+      reserved[8][n - 1 - i] = true;
+      reserved[n - 1 - i][8] = true;
+    }
+
+    // Place data bits (mask 0: (r + c) % 2 === 0)
+    let bitIdx = 0;
+    let dir = -1;
+    for (let col = n - 1; col > 0; col -= 2) {
+      if (col === 6) col = 5;
+      for (let count = 0; count < n; count++) {
+        const r = dir === -1 ? (n - 1 - count) : count;
+        for (let dc = 0; dc < 2; dc++) {
+          const c = col - dc;
+          if (reserved[r][c]) continue;
+          let bit = bitIdx < finalBits.length ? finalBits[bitIdx++] : 0;
+          if ((r + c) % 2 === 0) bit ^= 1;
+          grid[r][c] = bit === 1;
+        }
+      }
+      dir = -dir;
+    }
+
+    // Format info for ECC L (01) + mask 0 (000) -> BCH 0x77c4
+    const fmtBits = 0x77c4;
+    const getFmtBit = (i) => ((fmtBits >> (14 - i)) & 1) === 1;
+    const rPos = [0,1,2,3,4,5,7,8,n-7,n-6,n-5,n-4,n-3,n-2,n-1];
+    const cPos = [n-1,n-2,n-3,n-4,n-5,n-6,n-7,8,7,5,4,3,2,1,0];
+    for (let i = 0; i < 15; i++) {
+      const b = getFmtBit(i);
+      grid[8][rPos[i]] = b;
+      grid[cPos[i]][8] = b;
+    }
+
+    return { n, grid };
+  }
+
+  function toSVG(text, size = 120) {
+    const { n, grid } = buildMatrix(text);
+    const quiet = 2;
+    const total = n + quiet * 2;
+    const rects = [];
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        if (grid[r][c]) {
+          rects.push(`<rect x="${c + quiet}" y="${r + quiet}" width="1" height="1" fill="#0f172a"/>`);
+        }
+      }
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="${size}" height="${size}" shape-rendering="crispEdges" style="display:block;background:#fff;">${rects.join("")}</svg>`;
+  }
+
+  function toDataURL(text, scale = 8) {
+    const { n, grid } = buildMatrix(text);
+    const quiet = 2;
+    const total = (n + quiet * 2) * scale;
+    const canvas = document.createElement("canvas");
+    canvas.width = total;
+    canvas.height = total;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, total, total);
+    ctx.fillStyle = "#0f172a";
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        if (grid[r][c]) ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
+      }
+    }
+    return canvas.toDataURL("image/png");
+  }
+
+  return { toSVG, toDataURL };
+})();
+
+function generateOfflineQRDataURL(text, _modules = 29, scale = 8) {
+  return QR_ENCODE_HELPER.toDataURL(text, scale);
+}
+
+function getStoreQRDataURL() {
+  if (!window.__mandobStoreQRDataURL) {
+    try { window.__mandobStoreQRDataURL = QR_ENCODE_HELPER.toDataURL(STORE_URL, 8); } catch (_) { window.__mandobStoreQRDataURL = ""; }
+  }
+  return window.__mandobStoreQRDataURL;
+}
+
+function buildInvoiceFooterHTML(compact = false) {
+  const qrSize = compact ? 78 : 102;
+  const fontSize = compact ? "10px" : "11.5px";
+  let fallbackSvg = "";
+  try {
+    if (typeof QR_ENCODE_HELPER !== "undefined" && QR_ENCODE_HELPER.toSVG) {
+      fallbackSvg = QR_ENCODE_HELPER.toSVG(STORE_URL, qrSize);
+    }
+  } catch (_) {}
+  return `
+    <div dir="rtl" style="margin-top:8px;padding-top:8px;border-top:1.5px dashed #0f172a;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:${fontSize};color:#0f172a;">
+      <div style="flex:1;text-align:left;line-height:1.5;">
+        <div style="font-weight:800;">برجاء مطابقة الحساب خلال ٢٤ ساعة والمطالبة بكشف حساب</div>
+        <div style="font-weight:800;color:#1d4ed8;margin-top:2px;">اكتشف منتجاتنا</div>
+      </div>
+      <div style="flex:0 0 auto;display:flex;align-items:center;justify-content:center;padding:3px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;">
+        <img src="store-qr.jpg" alt="QR" width="${qrSize}" height="${qrSize}" style="display:block;object-fit:contain;" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='block';" />
+        <div style="display:none;">${fallbackSvg}</div>
+      </div>
+    </div>
+  `;
+}
 function buildReceiptHTML(rec) {
   const titleMap = { sale: "فاتورة مبيعات", return: "إشعار مرتجع عميل", payment: "إيصال استلام نقدية" };
   const hasLines = Array.isArray(rec.lines) && rec.lines.length > 0;
   const linesTable = hasLines ? `<table style="width:100%;border-collapse:collapse;margin:8px 0;font-size:11px;"><thead><tr style="background:#0f172a;color:#fff;"><th style="padding:5px 4px;text-align:right;">الصنف</th><th style="padding:5px 3px;">كمية</th><th style="padding:5px 3px;">سعر</th><th style="padding:5px 4px;text-align:left;">إجمالي</th></tr></thead><tbody>${rec.lines.map((l, i) => `<tr style="background:${i % 2 ? "#f8fafc" : "#fff"};"><td style="padding:5px 4px;border:1px solid #cbd5e1;font-weight:700;">${l.name}</td><td style="padding:5px 3px;border:1px solid #cbd5e1;text-align:center;">${l.qty}</td><td style="padding:5px 3px;border:1px solid #cbd5e1;text-align:center;">${Number(l.price).toFixed(2)}</td><td style="padding:5px 4px;border:1px solid #cbd5e1;text-align:left;font-weight:700;">${Number(l.total).toFixed(2)}</td></tr>`).join("")}</tbody></table>` : "";
   const prev = Number(rec.prevBalance || 0); const net = Number(rec.net || 0); const paid = Number(rec.payCash || 0) + Number(rec.payBank || 0);
   const finalRem = rec.remaining !== undefined ? Number(rec.remaining) : Number(rec.remainingAfter !== undefined ? rec.remainingAfter : (rec.type === "return" ? prev - net + paid : prev + net - paid));
-  return `<div dir="rtl" style="width:76mm;margin:0 auto;padding:8px;background:#fff;color:#0f172a;border:1.5px solid #0f172a;border-radius:6px;"><div style="text-align:center;border-bottom:2px solid #0f172a;padding-bottom:6px;margin-bottom:6px;"><div style="font-size:16px;font-weight:800;">${titleMap[rec.type] || "مستند"}</div><div style="font-size:10px;color:#475569;">رقم المستند: ${rec.id} | المندوب: ${rec.repName || ""}</div></div><div style="font-size:11px;line-height:1.6;background:#f8fafc;padding:6px;border-radius:4px;border:1px solid #e2e8f0;margin-bottom:6px;"><div><strong>التاريخ:</strong> ${rec.date}</div><div><strong>العميل:</strong> ${rec.customer?.name || "-"} (${rec.customer?.code || ""})</div>${rec.note ? `<div><strong>ملاحظة:</strong> ${rec.note}</div>` : ""}</div>${linesTable}<div style="font-size:11.5px;border-top:1.5px dashed #0f172a;padding-top:6px;line-height:1.7;"><div style="display:flex;justify-content:space-between;"><span>الحساب السابق:</span><strong>${prev.toFixed(2)}</strong></div>${hasLines ? `<div style="display:flex;justify-content:space-between;"><strong>صافي ${rec.type === "return" ? "المرتجع" : "الفاتورة"}:</strong><strong>${net.toFixed(2)}</strong></div>` : ""}<div style="display:flex;justify-content:space-between;"><span>سداد نقدي:</span><span>${Number(rec.payCash || 0).toFixed(2)}</span></div><div style="display:flex;justify-content:space-between;"><span>سداد بنكي:</span><span>${Number(rec.payBank || 0).toFixed(2)}</span></div><div style="display:flex;justify-content:space-between;background:#0f172a;color:#fff;padding:5px 7px;border-radius:4px;margin-top:5px;font-size:13px;"><strong>الرصيد المتبقي الحالي:</strong><strong>${finalRem.toFixed(2)}</strong></div></div></div>`;
+  return `<div dir="rtl" style="width:76mm;margin:0 auto;padding:8px;background:#fff;color:#0f172a;border:1.5px solid #0f172a;border-radius:6px;"><div style="text-align:center;border-bottom:2px solid #0f172a;padding-bottom:6px;margin-bottom:6px;"><div style="font-size:16px;font-weight:800;">${titleMap[rec.type] || "مستند"}</div><div style="font-size:10px;color:#475569;">رقم المستند: ${rec.id} | المندوب: ${rec.repName || ""}</div></div><div style="font-size:11px;line-height:1.6;background:#f8fafc;padding:6px;border-radius:4px;border:1px solid #e2e8f0;margin-bottom:6px;"><div><strong>التاريخ:</strong> ${rec.date}</div><div><strong>العميل:</strong> ${rec.customer?.name || "-"} (${rec.customer?.code || ""})</div>${rec.note ? `<div><strong>ملاحظة:</strong> ${rec.note}</div>` : ""}</div>${linesTable}<div style="font-size:11.5px;border-top:1.5px dashed #0f172a;padding-top:6px;line-height:1.7;"><div style="display:flex;justify-content:space-between;"><span>الحساب السابق:</span><strong>${prev.toFixed(2)}</strong></div>${hasLines ? `<div style="display:flex;justify-content:space-between;"><strong>صافي ${rec.type === "return" ? "المرتجع" : "الفاتورة"}:</strong><strong>${net.toFixed(2)}</strong></div>` : ""}<div style="display:flex;justify-content:space-between;"><span>سداد نقدي:</span><span>${Number(rec.payCash || 0).toFixed(2)}</span></div><div style="display:flex;justify-content:space-between;"><span>سداد بنكي:</span><span>${Number(rec.payBank || 0).toFixed(2)}</span></div><div style="display:flex;justify-content:space-between;background:#0f172a;color:#fff;padding:5px 7px;border-radius:4px;margin-top:5px;font-size:13px;"><strong>الرصيد المتبقي الحالي:</strong><strong>${finalRem.toFixed(2)}</strong></div></div>${buildInvoiceFooterHTML(true)}</div>`;
 }
 function triggerPrintMode(modeClass, html) {
   document.body.classList.remove("print-receipt", "print-report");
@@ -1125,6 +1474,7 @@ async function buildStatementInvoiceCardsHTML() {
           <div class="stmt-inv-sum-row"><span>سداد بنكي:</span><span>${bank.toFixed(2)}</span></div>
           <div class="stmt-inv-total-bar"><span>الرصيد المتبقي الحالي:</span><span>${afterBal.toFixed(2)}</span></div>
         </div>
+        ${buildInvoiceFooterHTML(false)}
       </div>
     `;
   });
@@ -1925,7 +2275,7 @@ async function filterItemDropdown() {
     dd.innerHTML = matches.map((i) => `
       <div class="search-dd-item" onmousedown="selectItemFromDD('${String(i.code).replace(/'/g, "\'")}')">
         <div><strong>${i.name}</strong> <span class="search-dd-sub">(${i.code})</span></div>
-        <span class="search-dd-sub">رصيد: ${Number(i.stock || 0)}</span>
+        <span class="search-dd-sub">سعر: <strong>${Number(i.price || 0).toFixed(2)}</strong> | رصيد: ${Number(i.stock || 0)}</span>
       </div>
     `).join("");
   }
@@ -1936,8 +2286,16 @@ async function selectItemFromDD(code) {
   const item = cachedItemsDD.find((i) => String(i.code) === String(code));
   if (!item) return;
   hideAllSearchDropdowns();
-  document.getElementById("itemSearch").value = `${item.code} - ${item.name}`;
+  const searchEl = document.getElementById("itemSearch");
+  if (searchEl) searchEl.value = `${item.code} - ${item.name}`;
+  const priceInp = document.getElementById("itemPrice");
+  if (priceInp) priceInp.value = Number(item.price || 0);
   await onItemSearchPreview();
+  const hint = document.getElementById("itemStockHint");
+  if (hint) {
+    const stock = await getItemLiveStock(item.code, editingDocId);
+    hint.textContent = `سعر الصنف (العمود 3): ${Number(item.price || 0).toFixed(2)} | المتاح بالمخزن: ${stock} قطعة`;
+  }
 }
 
 
@@ -2115,6 +2473,7 @@ async function buildSingleCustomerCardsHTML(cust, docs) {
           <div class="stmt-inv-sum-row"><span>سداد بنكي:</span><span>${bank.toFixed(2)}</span></div>
           <div class="stmt-inv-total-bar"><span>الرصيد المتبقي الحالي:</span><span>${running.toFixed(2)}</span></div>
         </div>
+        ${buildInvoiceFooterHTML(false)}
       </div>
     `;
   });
@@ -2707,13 +3066,30 @@ async function shareStatementReceiptsPNG() {
   }
 }
 
+
+async function startDirectDownloadSync() {
+  pendingSyncMode = "download";
+  document.getElementById("syncModalTitle").textContent = "تحميل البيانات";
+  document.getElementById("syncModalDesc").textContent = "جاري حذف القديم وتحديث البيانات وإعادة تشغيل البرنامج...";
+  document.getElementById("syncConfirmActions").classList.add("hidden");
+  document.getElementById("syncProgressWrap").classList.remove("hidden");
+  document.getElementById("syncDoneActions").classList.add("hidden");
+  pendingUploadedA4PdfFile = null;
+  const cBtn = document.getElementById("syncDoneCloseBtn");
+  if (cBtn) cBtn.textContent = "إغلاق";
+  document.getElementById("syncProgressBar").style.width = "10%";
+  document.getElementById("syncProgressLabel").textContent = "10%";
+  document.getElementById("syncProgressModal").classList.remove("hidden");
+  await runConfirmedSync();
+}
+
 function openSyncConfirmModal(mode) {
   pendingSyncMode = mode;
   const isUpload = mode === "upload";
   document.getElementById("syncModalTitle").textContent = isUpload ? "تأكيد رفع البيانات" : "تأكيد تحميل البيانات";
   document.getElementById("syncModalDesc").textContent = isUpload
     ? "هل تريد رفع الفواتير والمرتجعات والسداد المسجلة محلياً إلى السيرفر؟"
-    : "هل تريد تحميل وتحديث بيانات العملاء والأصناف من السيرفر؟";
+    : "سيتم حذف البيانات والمعاملات المحلية الحالية بالكامل واستبدالها بأحدث بيانات من السيرفر. هل تريد المتابعة؟";
   document.getElementById("syncConfirmBtn").textContent = isUpload ? "تأكيد الرفع" : "تأكيد التحميل";
   document.getElementById("syncConfirmActions").classList.remove("hidden");
   document.getElementById("syncProgressWrap").classList.add("hidden");
@@ -2749,13 +3125,16 @@ async function runConfirmedSync() {
         fetch(`${cfg.scriptUrl}${sep}action=items&secret=${encodeURIComponent(cfg.secret)}`).then((r) => r.json())
       ]);
       setSyncProgress(75, "جاري حفظ البيانات محلياً... 75%");
-      await txClear("customers");
-      await txClear("items");
+      await Promise.all(["customers","items","invoices","returns","payments","item_history","drafts"].map((s) => txClear(s)));
+      clearDocDraft();
       for (const r of (cRes.rows || [])) await txPut("customers", { id: String(r[0]), code: String(r[0]), name: String(r[1] || ""), prevBalance: Number(r[2] || 0), phone: String(r[3] || ""), address: String(r[4] || "") });
-      for (const r of (iRes.rows || [])) await txPut("items", { id: String(r[0]), code: String(r[0]), name: String(r[1] || ""), stock: Number(r[3] || 0) });
-      await refreshDatalists();
-      setSyncProgress(100, "تم التحميل بنجاح ✓ 100%");
-      document.getElementById("syncDoneActions").classList.remove("hidden");
+      for (const r of (iRes.rows || [])) await txPut("items", { id: String(r[0]), code: String(r[0]), name: String(r[1] || ""), price: Number(r[2] || 0), stock: Number(r[3] || 0) });
+      await syncItemHistoryFromCloud(false);
+      if (cfg.scriptUrl) await txPut("settings", { id: "config", scriptUrl: cfg.scriptUrl, secret: cfg.secret || "" });
+      setSyncProgress(100, "تم تحديث البيانات... جاري إعادة تشغيل البرنامج ✓");
+      setTimeout(() => {
+        resetAppAndReload("تم حذف القديم وتحديث البيانات وإعادة تشغيل البرنامج بنجاح");
+      }, 600);
     } else {
       const [invoices, returns, payments] = await Promise.all([txGetAll("invoices"), txGetAll("returns"), txGetAll("payments")]);
       if (!invoices.length && !returns.length && !payments.length) {
@@ -2844,4 +3223,90 @@ function validateAndCollectBankInfo(amount, receiverId, channelId) {
     channel,
     summary: `تحويل: ${channel} - إلى: ${receiver}`
   };
+}
+
+
+window.addEventListener("pagehide", () => { saveDocDraft(); });
+window.addEventListener("beforeunload", () => { saveDocDraft(); });
+
+
+async function openCatalogPickerModal() {
+  if (!cachedItemsDD.length) {
+    try { cachedItemsDD = await txGetAll("items"); } catch (_) { cachedItemsDD = []; }
+  }
+  const modal = document.getElementById("catalogPickerModal");
+  const inp = document.getElementById("catalogSearchInput");
+  if (inp) {
+    inp.value = document.getElementById("itemSearch")?.value || "";
+  }
+  if (modal) modal.classList.remove("hidden");
+  await renderCatalogPickerList();
+  setTimeout(() => inp && inp.focus(), 60);
+}
+
+function closeCatalogPickerModal() {
+  const modal = document.getElementById("catalogPickerModal");
+  if (modal) modal.classList.add("hidden");
+}
+
+async function renderCatalogPickerList() {
+  const grid = document.getElementById("catalogPickerGrid");
+  const badge = document.getElementById("catalogCountBadge");
+  if (!grid) return;
+  if (!cachedItemsDD.length) {
+    try { cachedItemsDD = await txGetAll("items"); } catch (_) { cachedItemsDD = []; }
+  }
+  const q = (document.getElementById("catalogSearchInput")?.value || "").trim().toLowerCase();
+  const matches = cachedItemsDD.filter((i) =>
+    !q || String(i.code || "").toLowerCase().includes(q) || String(i.name || "").toLowerCase().includes(q)
+  );
+  if (badge) badge.textContent = `${matches.length} صنف`;
+
+  const selectedCodes = new Set((currentLines || []).map((l) => String(l.code)));
+  if (!matches.length) {
+    grid.innerHTML = `<div class="catalog-empty">لا توجد منتجات مطابقة للبحث</div>`;
+    return;
+  }
+
+  grid.innerHTML = matches.map((i) => {
+    const codeStr = String(i.code || "");
+    const safeCode = codeStr.replace(/'/g, "\\'");
+    const isAdded = selectedCodes.has(codeStr);
+    const priceVal = Number(i.price || 0).toFixed(2);
+    const stockVal = Number(i.stock || 0);
+    return `
+      <button type="button" class="catalog-item-card ${isAdded ? "is-added" : ""}" onclick="pickCatalogItemToInvoice('${safeCode}')">
+        <div class="catalog-item-top">
+          <span class="catalog-item-code">#${codeStr}</span>
+          <span class="catalog-item-status">${isAdded ? "✓ مضاف للفاتورة" : "اضغط للإضافة"}</span>
+        </div>
+        <div class="catalog-item-name">${i.name || "-"}</div>
+        <div class="catalog-item-meta">
+          <span class="catalog-item-price">السعر: <strong>${priceVal}</strong></span>
+          <span class="catalog-item-stock">الرصيد: <strong>${stockVal}</strong></span>
+        </div>
+      </button>
+    `;
+  }).join("");
+}
+
+async function pickCatalogItemToInvoice(code) {
+  const item = cachedItemsDD.find((i) => String(i.code) === String(code));
+  if (!item) return;
+  const existsIdx = currentLines.findIndex((l) => String(l.code) === String(item.code));
+  if (existsIdx < 0) {
+    const cust = selectedCustomer || await findCustomerByInput(document.getElementById("docCustomerSearch")?.value || "");
+    const lastRec = cust ? await getCustomerLastItemPurchase(cust.code, cust.name, item.code, item.name, editingDocId) : null;
+    const defaultPrice = lastRec ? Number(lastRec.price || 0) : Number(item.price || 0);
+    currentLines.push({
+      code: item.code,
+      name: item.name,
+      qty: 1,
+      price: defaultPrice,
+      total: defaultPrice
+    });
+    renderDocLines();
+    await recalcDoc();
+  }
+  await renderCatalogPickerList();
 }
