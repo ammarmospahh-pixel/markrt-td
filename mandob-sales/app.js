@@ -429,6 +429,9 @@ function resetPaymentForm() {
   document.getElementById("payCash").value = 0;
   document.getElementById("payBank").value = 0;
   document.getElementById("payNote").value = "";
+  const rEl = document.getElementById("payBankReceiver"); if (rEl) rEl.value = "";
+  const cEl = document.getElementById("payBankChannel"); if (cEl) cEl.value = "";
+  toggleBankFields("pay");
   document.getElementById("payRemaining").textContent = "0.00";
 }
 function backToHomeAndReset() { resetDocForm(); resetPaymentForm(); showView("homeView"); }
@@ -474,7 +477,7 @@ async function renderStatement() {
   if (mode === "by_customer") {
     if (!cust) {
       document.getElementById("statementBody").innerHTML = `<tr><td colspan="8">اختر عميلاً لعرض كشف الحساب</td></tr>`;
-      document.getElementById("stmtFinalBalance").textContent = "0.00";
+      const sfb = document.getElementById("stmtFinalBalance"); if (sfb) sfb.textContent = "0.00";
       return;
     }
     rows = rows.filter((r) => String(r.customer?.code) === String(cust.code));
@@ -505,7 +508,7 @@ async function renderStatement() {
   const finalBal = mode === "by_customer" && cust
     ? (runningMap.get(String(cust.code)) ?? 0)
     : Array.from(runningMap.values()).reduce((s, v) => s + v, 0);
-  document.getElementById("stmtFinalBalance").textContent = finalBal.toFixed(2);
+  const sfb = document.getElementById("stmtFinalBalance"); if (sfb) sfb.textContent = finalBal.toFixed(2);
 }
 
 async function exportStatementExcelCSV() {
@@ -600,16 +603,33 @@ async function addOrUpdateLineItem() {
 }
 function renderDocLines() {
   document.getElementById("docLinesBody").innerHTML = currentLines.map((l, idx) => `
-    <tr><td>${l.code}</td><td>${l.name}</td><td>${l.qty}</td><td>${Number(l.price).toFixed(2)}</td><td><strong>${Number(l.total).toFixed(2)}</strong></td>
-    <td><button type="button" class="btn btn-sm btn-warning" onclick="editLine(${idx})">تعديل</button> <button type="button" class="btn btn-sm btn-danger" onclick="deleteLine(${idx})">حذف</button></td></tr>
+    <tr>
+      <td>${l.code}</td>
+      <td>${l.name}</td>
+      <td><input type="number" min="0" step="1" class="inline-cell-input" value="${Number(l.qty || 0)}" oninput="updateLineCell(${idx}, 'qty', this.value, this.closest('tr'))" /></td>
+      <td><input type="number" min="0" step="0.01" class="inline-cell-input" value="${Number(l.price || 0)}" oninput="updateLineCell(${idx}, 'price', this.value, this.closest('tr'))" /></td>
+      <td><strong class="line-total-cell">${Number(l.total || 0).toFixed(2)}</strong></td>
+      <td>
+        <button type="button" class="btn btn-sm btn-danger" onclick="deleteLine(${idx})">حذف</button>
+      </td>
+    </tr>
   `).join("");
 }
-function editLine(idx) {
+
+function updateLineCell(idx, field, val, trEl) {
   const l = currentLines[idx];
-  document.getElementById("itemSearch").value = `${l.code} - ${l.name}`;
-  document.getElementById("itemQty").value = l.qty; document.getElementById("itemPrice").value = l.price;
-  onItemSearchPreview();
+  if (!l) return;
+  const num = Math.max(0, Number(val || 0));
+  if (field === "qty") l.qty = num;
+  if (field === "price") l.price = num;
+  l.total = Number(l.qty || 0) * Number(l.price || 0);
+  if (trEl) {
+    const totalCell = trEl.querySelector(".line-total-cell");
+    if (totalCell) totalCell.textContent = l.total.toFixed(2);
+  }
+  recalcDoc();
 }
+
 function deleteLine(idx) { currentLines.splice(idx, 1); renderDocLines(); recalcDoc(); }
 function calcDocTotals() {
   const sub = currentLines.reduce((s, l) => s + l.total, 0);
@@ -650,9 +670,11 @@ async function confirmSaveDoc() {
   const totals = calcDocTotals();
   const payCash = Number(document.getElementById("docPayCash").value || 0);
   const payBank = Number(document.getElementById("docPayBank").value || 0);
+  const bankInfo = validateAndCollectBankInfo(payBank, "docPayBankReceiver", "docPayBankChannel");
+  if (payBank > 0 && !bankInfo) return;
   const livePrev = await getCustomerLiveBalance(selectedCustomer.code, editingDocId);
   const remainingAfter = currentDocType === "return" ? livePrev - totals.net + payCash + payBank : livePrev + totals.net - payCash - payBank;
-  const record = { id: editingDocId || `${currentDocType}_${Date.now()}`, type: currentDocType, date: todayFixed(), isoDate: todayISO(), repId: sess?.id || "", repName: sess?.name || "", customer: selectedCustomer, lines: [...currentLines], ...totals, payCash, payBank, prevBalance: livePrev, remainingAfter };
+  const record = { id: editingDocId || `${currentDocType}_${Date.now()}`, type: currentDocType, date: todayFixed(), isoDate: todayISO(), repId: sess?.id || "", repName: sess?.name || "", customer: selectedCustomer, lines: [...currentLines], ...totals, payCash, payBank, bankReceiver: bankInfo?.receiver || "", bankChannel: bankInfo?.channel || "", prevBalance: livePrev, remainingAfter };
   await txPut(currentDocType === "return" ? "returns" : "invoices", record);
   lastSavedRecord = record;
   resetDocForm(); closeModal("saveDocModal"); await refreshSidebarAndCounters();
@@ -766,7 +788,11 @@ async function savePayment() {
   const cash = Number(document.getElementById("payCash").value || 0);
   const bank = Number(document.getElementById("payBank").value || 0);
   if (cash + bank <= 0) return alert("أدخل قيمة السداد النقدي أو البنكي");
-  const rec = { id: `pay_${Date.now()}`, type: "payment", date: todayFixed(), isoDate: todayISO(), repId: sess?.id || "", repName: sess?.name || "", customer: selectedCustomer, prevBalance: prev, payCash: cash, payBank: bank, remaining: prev - (cash + bank), note: document.getElementById("payNote").value || "" };
+  const bankInfo = validateAndCollectBankInfo(bank, "payBankReceiver", "payBankChannel");
+  if (bank > 0 && !bankInfo) return;
+  const baseNote = document.getElementById("payNote").value || "";
+  const mergedNote = bankInfo ? (baseNote ? `${baseNote} | ${bankInfo.summary}` : bankInfo.summary) : baseNote;
+  const rec = { id: `pay_${Date.now()}`, type: "payment", date: todayFixed(), isoDate: todayISO(), repId: sess?.id || "", repName: sess?.name || "", customer: selectedCustomer, prevBalance: prev, payCash: cash, payBank: bank, bankReceiver: bankInfo?.receiver || "", bankChannel: bankInfo?.channel || "", remaining: prev - (cash + bank), note: mergedNote };
   await txPut("payments", rec); lastSavedRecord = rec;
   resetPaymentForm(); await refreshSidebarAndCounters();
   document.getElementById("exportModal").classList.remove("hidden");
@@ -1403,6 +1429,250 @@ async function exportA4PDF() {
   finishAndClearExport();
 }
 
+async function generateA4PDFFileFromHTML(html, filename) {
+  const area = document.getElementById("printReportArea");
+  area.innerHTML = html;
+  area.style.display = "block";
+  area.style.position = "fixed";
+  area.style.left = "-9999px";
+  area.style.top = "0";
+  area.style.width = "794px";
+  area.style.background = "#fff";
+  area.style.padding = "24px";
+
+  try {
+    if (typeof html2canvas !== "function" || !window.jspdf) return null;
+    const canvas = await html2canvas(area.firstElementChild, { scale: 2, useCORS: true, backgroundColor: "#ffffff" });
+    const imgData = canvas.toDataURL("image/png");
+    const { jsPDF } = window.jspdf;
+    const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+    const pageW = pdf.internal.pageSize.getWidth();
+    const pageH = pdf.internal.pageSize.getHeight();
+    const margin = 8;
+    const usableW = pageW - margin * 2;
+    const imgH = (canvas.height * usableW) / canvas.width;
+
+    let heightLeft = imgH;
+    let position = margin;
+    pdf.addImage(imgData, "PNG", margin, position, usableW, imgH);
+    heightLeft -= (pageH - margin * 2);
+
+    while (heightLeft > 0) {
+      position = heightLeft - imgH + margin;
+      pdf.addPage();
+      pdf.addImage(imgData, "PNG", margin, position, usableW, imgH);
+      heightLeft -= (pageH - margin * 2);
+    }
+
+    const blob = pdf.output("blob");
+    return new File([blob], filename, { type: "application/pdf" });
+  } finally {
+    area.style.display = "";
+    area.style.position = "";
+    area.style.left = "";
+    area.style.top = "";
+    area.style.width = "";
+    area.style.background = "";
+    area.style.padding = "";
+  }
+}
+
+async function buildInvoicesListA4HTML(rows) {
+  const sess = getUnifiedSession();
+  if (!rows || !rows.length) return null;
+
+  const customers = await txGetAll("customers");
+  const runningMap = new Map();
+  customers.forEach((c) => runningMap.set(String(c.code), Number(c.prevBalance || 0)));
+
+  const typeTitleMap = {
+    sale: "فاتورة مبيعات",
+    return: "إشعار مرتجع عميل",
+    payment: "إيصال سداد عميل"
+  };
+
+  const cards = rows.map((r) => {
+    const code = String(r.customer?.code || "");
+    const prevBal = runningMap.get(code) ?? 0;
+    const net = Number(r.net || 0);
+    const cash = Number(r.payCash || 0);
+    const bank = Number(r.payBank || 0);
+    const paid = cash + bank;
+
+    let afterBal = prevBal;
+    if (r.type === "sale") afterBal = prevBal + net - paid;
+    else if (r.type === "return") afterBal = prevBal - net + paid;
+    else afterBal = prevBal - paid;
+    runningMap.set(code, afterBal);
+
+    const lines = Array.isArray(r.lines) ? r.lines : [];
+    const linesRowsHTML = lines.length
+      ? lines.map((l) => `
+          <tr>
+            <td style="text-align:right;">${l.name || "-"}</td>
+            <td>${Number(l.qty || 0)}</td>
+            <td>${Number(l.price || 0).toFixed(2)}</td>
+            <td><strong>${Number(l.total || 0).toFixed(2)}</strong></td>
+          </tr>
+        `).join("")
+      : `
+          <tr>
+            <td style="text-align:right;">${r.note || "تحصيل / سداد نقدي وبنكي"}</td>
+            <td>-</td>
+            <td>-</td>
+            <td><strong>${paid.toFixed(2)}</strong></td>
+          </tr>
+        `;
+
+    const netLabel = r.type === "return" ? "صافي المرتجع:" : (r.type === "payment" ? "إجمالي السداد:" : "صافي الفاتورة:");
+    const netValue = r.type === "payment" ? paid : net;
+    const bankLine = (r.bankReceiver || r.bankChannel)
+      ? `<div class="stmt-inv-sum-row"><span>بيانات التحويل:</span><span>${r.bankChannel || ""} - ${r.bankReceiver || ""}</span></div>`
+      : "";
+
+    return `
+      <div class="stmt-invoice-card">
+        <div class="stmt-inv-head">
+          <h3>${typeTitleMap[r.type] || r.kind || "مستند"}</h3>
+          <div class="stmt-inv-sub">رقم المستند: ${r.id || "-"} | المندوب: ${r.repName || sess?.name || "-"}</div>
+        </div>
+        <div class="stmt-inv-meta">
+          <div><strong>التاريخ:</strong> ${r.date || todayFixed()}</div>
+          <div><strong>العميل:</strong> ${r.customer?.name || "-"} (${code})</div>
+        </div>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th style="text-align:right;">الصنف</th>
+              <th>كمية</th>
+              <th>سعر</th>
+              <th>إجمالي</th>
+            </tr>
+          </thead>
+          <tbody>${linesRowsHTML}</tbody>
+        </table>
+        <div class="stmt-inv-summary">
+          <div class="stmt-inv-sum-row"><span>الحساب السابق:</span><span>${prevBal.toFixed(2)}</span></div>
+          <div class="stmt-inv-sum-row"><span>${netLabel}</span><span>${netValue.toFixed(2)}</span></div>
+          <div class="stmt-inv-sum-row"><span>سداد نقدي:</span><span>${cash.toFixed(2)}</span></div>
+          <div class="stmt-inv-sum-row"><span>سداد بنكي:</span><span>${bank.toFixed(2)}</span></div>
+          ${bankLine}
+          <div class="stmt-inv-total-bar"><span>الرصيد المتبقي الحالي:</span><span>${afterBal.toFixed(2)}</span></div>
+        </div>
+      </div>
+    `;
+  });
+
+  return `
+    <div dir="rtl" class="stmt-cards-wrapper">
+      <div style="border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:12px;">
+        <h2 style="margin:0 0 4px;">ملخص فواتير ومعاملات المندوب اليوم (A4)</h2>
+        <div style="font-size:12px;color:#475569;">المندوب: ${sess?.name || "-"} (${sess?.id || "-"}) | التاريخ: ${todayFixed()} | إجمالي المستندات: ${rows.length}</div>
+      </div>
+      <div class="stmt-cards-stack">${cards.join("")}</div>
+    </div>
+  `;
+}
+
+async function buildAllTodayInvoicesA4HTML() {
+  const rows = await buildSortedTransactions();
+  return buildInvoicesListA4HTML(rows);
+}
+
+async function _unused_buildAllTodayInvoicesA4HTML() {
+  const sess = getUnifiedSession();
+  const rows = await buildSortedTransactions();
+  if (!rows.length) return null;
+
+  const customers = await txGetAll("customers");
+  const runningMap = new Map();
+  customers.forEach((c) => runningMap.set(String(c.code), Number(c.prevBalance || 0)));
+
+  const typeTitleMap = {
+    sale: "فاتورة مبيعات",
+    return: "إشعار مرتجع عميل",
+    payment: "إيصال سداد عميل"
+  };
+
+  const cards = rows.map((r) => {
+    const code = String(r.customer?.code || "");
+    const prevBal = runningMap.get(code) ?? 0;
+    const net = Number(r.net || 0);
+    const cash = Number(r.payCash || 0);
+    const bank = Number(r.payBank || 0);
+    const paid = cash + bank;
+
+    let afterBal = prevBal;
+    if (r.type === "sale") afterBal = prevBal + net - paid;
+    else if (r.type === "return") afterBal = prevBal - net + paid;
+    else afterBal = prevBal - paid;
+    runningMap.set(code, afterBal);
+
+    const lines = Array.isArray(r.lines) ? r.lines : [];
+    const linesRowsHTML = lines.length
+      ? lines.map((l) => `
+          <tr>
+            <td style="text-align:right;">${l.name || "-"}</td>
+            <td>${Number(l.qty || 0)}</td>
+            <td>${Number(l.price || 0).toFixed(2)}</td>
+            <td><strong>${Number(l.total || 0).toFixed(2)}</strong></td>
+          </tr>
+        `).join("")
+      : `
+          <tr>
+            <td style="text-align:right;">${r.note || "تحصيل / سداد نقدي وبنكي"}</td>
+            <td>-</td>
+            <td>-</td>
+            <td><strong>${paid.toFixed(2)}</strong></td>
+          </tr>
+        `;
+
+    const netLabel = r.type === "return" ? "صافي المرتجع:" : (r.type === "payment" ? "إجمالي السداد:" : "صافي الفاتورة:");
+    const netValue = r.type === "payment" ? paid : net;
+
+    return `
+      <div class="stmt-invoice-card">
+        <div class="stmt-inv-head">
+          <h3>${typeTitleMap[r.type] || r.kind || "مستند"}</h3>
+          <div class="stmt-inv-sub">رقم المستند: ${r.id || "-"} | المندوب: ${r.repName || sess?.name || "-"}</div>
+        </div>
+        <div class="stmt-inv-meta">
+          <div><strong>التاريخ:</strong> ${r.date || todayFixed()}</div>
+          <div><strong>العميل:</strong> ${r.customer?.name || "-"} (${code})</div>
+        </div>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th style="text-align:right;">الصنف</th>
+              <th>كمية</th>
+              <th>سعر</th>
+              <th>إجمالي</th>
+            </tr>
+          </thead>
+          <tbody>${linesRowsHTML}</tbody>
+        </table>
+        <div class="stmt-inv-summary">
+          <div class="stmt-inv-sum-row"><span>الحساب السابق:</span><span>${prevBal.toFixed(2)}</span></div>
+          <div class="stmt-inv-sum-row"><span>${netLabel}</span><span>${netValue.toFixed(2)}</span></div>
+          <div class="stmt-inv-sum-row"><span>سداد نقدي:</span><span>${cash.toFixed(2)}</span></div>
+          <div class="stmt-inv-sum-row"><span>سداد بنكي:</span><span>${bank.toFixed(2)}</span></div>
+          <div class="stmt-inv-total-bar"><span>الرصيد المتبقي الحالي:</span><span>${afterBal.toFixed(2)}</span></div>
+        </div>
+      </div>
+    `;
+  });
+
+  return `
+    <div dir="rtl" class="stmt-cards-wrapper">
+      <div style="border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:12px;">
+        <h2 style="margin:0 0 4px;">ملخص فواتير ومعاملات المندوب اليوم (A4)</h2>
+        <div style="font-size:12px;color:#475569;">المندوب: ${sess?.name || "-"} (${sess?.id || "-"}) | التاريخ: ${todayFixed()} | إجمالي المستندات: ${rows.length}</div>
+      </div>
+      <div class="stmt-cards-stack">${cards.join("")}</div>
+    </div>
+  `;
+}
+
 async function exportStatementA4PDF() {
   try {
     const html = await buildStatementInvoiceCardsHTML();
@@ -1615,6 +1885,8 @@ async function renderHomeCustomersCards() {
         <div class="cust-card-actions">
           <button type="button" class="btn btn-primary" onclick="printCustomerTodayDocsA4('${safeCode}')">📄 طباعة فواتيره (A4 احترافي)</button>
           <button type="button" class="btn btn-dark" onclick="printCustomerTodayDocsThermal('${safeCode}')">🖨️ طباعة بالبرنتر (${todayDocsCount})</button>
+          <button type="button" class="btn btn-success" onclick="shareCustomerAccountPNG('${safeCode}')">📲 مشاركة الحساب (PNG)</button>
+          <button type="button" class="btn btn-outline" onclick="shareCustomerProInvoicePNG('${safeCode}')">🖼️ فاتورة احترافية (PNG)</button>
         </div>
       </div>
     `;
@@ -1735,7 +2007,7 @@ async function printCustomerTodayDocsA4(customerCode) {
   }
 }
 
-// طباعة كل فواتير العميل اليوم دفعة واحدة بالبرنتر الحراري (BLE مباشر أو نافذة الإيصالات)
+// طباعة مباشرة على البرنتر فقط (بدون التحويل لصفحة طباعة المتصفح نهائياً)
 async function printCustomerTodayDocsThermal(customerCode) {
   try {
     const { cust, docs } = await getCustomerTodaySortedDocs(customerCode);
@@ -1744,7 +2016,6 @@ async function printCustomerTodayDocsThermal(customerCode) {
       return;
     }
 
-    // بناء بيانات الرصيد التراكمي لكل مستند قبل طباعته
     let running = Number(cust.prevBalance || 0);
     const enrichedDocs = docs.map((r) => {
       const prevBal = running;
@@ -1758,21 +2029,181 @@ async function printCustomerTodayDocsThermal(customerCode) {
       return { ...r, prevBalance: prevBal, remaining: running, remainingAfter: running };
     });
 
-    // إذا كان البرنتر متصل BLE نطبع الفواتير بالتتابع مباشرة
-    if (printerCharacteristic && printerDevice && printerDevice.gatt && printerDevice.gatt.connected) {
-      for (const doc of enrichedDocs) {
-        await printReceiptDirectBLE(doc);
-        await new Promise((res) => setTimeout(res, 250));
+    let printed = 0;
+    for (const doc of enrichedDocs) {
+      const ok = await printReceiptDirectBLE(doc);
+      if (!ok) {
+        alert("لم يتم الاقتران بالبرنتر. اضغط «اقتران البرنتر» أولاً ثم أعد المحاولة.");
+        return;
       }
-      alert(`تمت طباعة (${enrichedDocs.length}) مستند للعميل ${cust.name} على البرنتر.`);
+      printed++;
+      await new Promise((res) => setTimeout(res, 250));
+    }
+    alert(`تمت الطباعة المباشرة لعدد (${printed}) مستند للعميل ${cust.name} على البرنتر.`);
+  } catch (err) {
+    alert("تعذر الطباعة المباشرة على البرنتر: " + (err && err.message ? err.message : err));
+  }
+}
+
+// مساعد لتحويل أي HTML إلى صورة PNG عالية الدقة ومشاركتها عبر نافذة مشاركة الموبايل
+async function renderHTMLAndSharePNG(html, fileName, shareTitle, shareText, renderWidth = 420) {
+  if (typeof html2canvas !== "function") {
+    throw new Error("مكتبة تحويل الصورة غير متاحة حالياً.");
+  }
+  const area = document.getElementById("printReportArea");
+  area.innerHTML = html;
+  area.style.display = "block";
+  area.style.position = "fixed";
+  area.style.left = "-9999px";
+  area.style.top = "0";
+  area.style.width = renderWidth + "px";
+  area.style.background = "#ffffff";
+  area.style.padding = "14px";
+
+  let canvas;
+  try {
+    canvas = await html2canvas(area.firstElementChild, { scale: 2, useCORS: true, backgroundColor: "#ffffff" });
+  } finally {
+    area.style.display = "";
+    area.style.position = "";
+    area.style.left = "";
+    area.style.top = "";
+    area.style.width = "";
+    area.style.background = "";
+    area.style.padding = "";
+  }
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) throw new Error("تعذر تجهيز الصورة PNG");
+
+  const imageFile = new File([blob], fileName, { type: "image/png" });
+  if (navigator.canShare && navigator.canShare({ files: [imageFile] }) && typeof navigator.share === "function") {
+    try {
+      await navigator.share({
+        files: [imageFile],
+        title: shareTitle,
+        text: shareText
+      });
+      return;
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+    }
+  }
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+// 1) مشاركة كشف حساب العميل المختصر كصورة PNG (الحساب السابق + حركات اليوم + آخر حساب)
+async function shareCustomerAccountPNG(customerCode) {
+  try {
+    const { cust, docs } = await getCustomerTodaySortedDocs(customerCode);
+    const sess = getUnifiedSession();
+    const prevBal = Number(cust.prevBalance || 0);
+    let running = prevBal;
+    let totalSales = 0;
+    let totalReturns = 0;
+    let totalPaid = 0;
+
+    const rowsHTML = docs.map((r) => {
+      const net = Number(r.net || 0);
+      const paid = Number(r.payCash || 0) + Number(r.payBank || 0);
+      if (r.type === "sale") {
+        running += net - paid;
+        totalSales += net;
+      } else if (r.type === "return") {
+        running -= net - paid;
+        totalReturns += net;
+      } else {
+        running -= paid;
+      }
+      totalPaid += paid;
+      const typeLbl = r.type === "sale" ? "مبيعات" : (r.type === "return" ? "مرتجع" : "سداد");
+      return `
+        <tr>
+          <td style="padding:6px;border:1px solid #cbd5e1;">${r.date || todayFixed()}</td>
+          <td style="padding:6px;border:1px solid #cbd5e1;font-weight:700;">${typeLbl}</td>
+          <td style="padding:6px;border:1px solid #cbd5e1;">${r.type === "payment" ? "-" : net.toFixed(2)}</td>
+          <td style="padding:6px;border:1px solid #cbd5e1;">${paid.toFixed(2)}</td>
+          <td style="padding:6px;border:1px solid #cbd5e1;font-weight:800;">${running.toFixed(2)}</td>
+        </tr>
+      `;
+    }).join("") || `<tr><td colspan="5" style="padding:10px;border:1px solid #cbd5e1;text-align:center;color:#64748b;">لا توجد حركات مسجلة اليوم</td></tr>`;
+
+    const accountCardHTML = `
+      <div dir="rtl" style="background:#ffffff;color:#0f172a;border:2px solid #0f172a;border-radius:12px;padding:16px;font-family:Tajawal,Arial,sans-serif;">
+        <div style="background:linear-gradient(135deg,#0f172a,#1e3a8a);color:#fff;padding:12px 14px;border-radius:8px;margin-bottom:12px;">
+          <div style="font-size:17px;font-weight:800;">كشف حساب عميل</div>
+          <div style="font-size:12px;opacity:0.9;margin-top:2px;">التاريخ: ${todayFixed()} | المندوب: ${sess?.name || "-"}</div>
+        </div>
+        <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px;margin-bottom:12px;font-size:13px;">
+          <div><strong>العميل:</strong> ${cust.name} (#${cust.code})</div>
+          <div><strong>الهاتف:</strong> ${cust.phone || "-"}</div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px;">
+          <div style="background:#f1f5f9;border:1px solid #cbd5e1;border-radius:8px;padding:10px;text-align:center;">
+            <div style="font-size:11.5px;color:#475569;font-weight:700;">الحساب السابق (ثابت)</div>
+            <div style="font-size:18px;font-weight:900;color:#0f172a;margin-top:2px;">${prevBal.toFixed(2)}</div>
+          </div>
+          <div style="background:#0f172a;color:#fff;border-radius:8px;padding:10px;text-align:center;">
+            <div style="font-size:11.5px;opacity:0.85;font-weight:700;">الرصيد الحالي المستحق</div>
+            <div style="font-size:18px;font-weight:900;margin-top:2px;">${running.toFixed(2)}</div>
+          </div>
+        </div>
+        <table style="width:100%;border-collapse:collapse;font-size:12px;text-align:center;margin-bottom:10px;">
+          <thead>
+            <tr style="background:#e2e8f0;color:#0f172a;">
+              <th style="padding:6px;border:1px solid #cbd5e1;">التاريخ</th>
+              <th style="padding:6px;border:1px solid #cbd5e1;">البيان</th>
+              <th style="padding:6px;border:1px solid #cbd5e1;">قيمة</th>
+              <th style="padding:6px;border:1px solid #cbd5e1;">مسدد</th>
+              <th style="padding:6px;border:1px solid #cbd5e1;">الرصيد</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHTML}</tbody>
+        </table>
+        <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:800;color:#334155;border-top:1px dashed #94a3b8;padding-top:8px;">
+          <span>مبيعات: ${totalSales.toFixed(2)}</span>
+          <span>مرتجع: ${totalReturns.toFixed(2)}</span>
+          <span>مسدد: ${totalPaid.toFixed(2)}</span>
+        </div>
+      </div>
+    `;
+
+    await renderHTMLAndSharePNG(
+      accountCardHTML,
+      `account_${cust.code}_${todayISO()}.png`,
+      `كشف حساب ${cust.name}`,
+      `كشف حساب العميل ${cust.name} (${cust.code}) - الرصيد الحالي: ${running.toFixed(2)}`,
+      480
+    );
+  } catch (err) {
+    alert(err.message || "تعذر مشاركة كشف الحساب PNG");
+  }
+}
+
+// 2) مشاركة فاتورة احترافية (PNG) بكامل البنود والتفاصيل والأرصدة
+async function shareCustomerProInvoicePNG(customerCode) {
+  try {
+    const { cust, docs } = await getCustomerTodaySortedDocs(customerCode);
+    if (!docs.length) {
+      alert(`لا توجد فواتير أو حركات مسجلة اليوم للعميل: ${cust.name}`);
       return;
     }
-
-    // إذا لم يكن متصلاً بـ BLE: نعرض كل إيصالات العميل تحت بعضها للطباعة الحرارية دفعة واحدة
-    const receiptsHTML = enrichedDocs.map((doc) => `<div style="margin-bottom:14px;border-bottom:2px dashed #000;padding-bottom:10px;">${buildReceiptHTML(doc)}</div>`).join("");
-    triggerPrintMode("print-receipt", receiptsHTML);
+    const proHTML = await buildSingleCustomerCardsHTML(cust, docs);
+    await renderHTMLAndSharePNG(
+      proHTML,
+      `pro_invoice_${cust.code}_${todayISO()}.png`,
+      `فاتورة احترافية - ${cust.name}`,
+      `فواتير ومعاملات العميل ${cust.name} (${cust.code}) - ${todayFixed()}`,
+      760
+    );
   } catch (err) {
-    alert(err.message || "تعذر طباعة فواتير العميل بالبرنتر");
+    alert(err.message || "تعذر مشاركة الفاتورة الاحترافية PNG");
   }
 }
 
@@ -1979,4 +2410,296 @@ async function renderItemMovementTable() {
       <td>${Number(r.total).toFixed(2)}</td>
     </tr>
   `).join("");
+}
+
+
+let pendingSyncMode = null;
+let pendingUploadedA4PdfFile = null;
+
+async function closeSyncModalAndSharePDF() {
+  const fileToShare = pendingUploadedA4PdfFile;
+  pendingUploadedA4PdfFile = null;
+  const closeBtn = document.getElementById("syncDoneCloseBtn");
+  if (closeBtn) closeBtn.textContent = "إغلاق";
+  closeModal("syncProgressModal");
+
+  if (!fileToShare) return;
+
+  if (navigator.canShare && navigator.canShare({ files: [fileToShare] }) && typeof navigator.share === "function") {
+    try {
+      await navigator.share({
+        files: [fileToShare],
+        title: "فواتير المندوب اليوم (A4)",
+        text: `ملف فواتير ومعاملات اليوم - ${todayFixed()}`
+      });
+      return;
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+    }
+  }
+
+  // بديل في حال عدم دعم مشاركة الملفات في المتصفح: تنزيل ملف PDF مباشرة
+  const url = URL.createObjectURL(fileToShare);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileToShare.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+async function getFilteredStatementEnrichedDocs() {
+  const mode = document.getElementById("stmtMode").value;
+  const custInput = document.getElementById("stmtCustomerSearch").value;
+  const cust = custInput ? await findCustomerByInput(custInput) : null;
+  if (mode === "by_customer" && !cust) {
+    throw new Error("اختر عميلاً أولاً لعرض الفواتير");
+  }
+  const rows = await buildSortedTransactions();
+  const filtered = mode === "by_customer"
+    ? rows.filter((r) => String(r.customer?.code) === String(cust.code))
+    : rows;
+
+  const customers = await txGetAll("customers");
+  const runningMap = new Map();
+  customers.forEach((c) => runningMap.set(String(c.code), Number(c.prevBalance || 0)));
+
+  return filtered.map((r) => {
+    const code = String(r.customer?.code || "");
+    const prevBal = runningMap.get(code) ?? 0;
+    const net = Number(r.net || 0);
+    const cash = Number(r.payCash || 0);
+    const bank = Number(r.payBank || 0);
+    const paid = cash + bank;
+    let afterBal = prevBal;
+    if (r.type === "sale") afterBal = prevBal + net - paid;
+    else if (r.type === "return") afterBal = prevBal - net + paid;
+    else afterBal = prevBal - paid;
+    runningMap.set(code, afterBal);
+    return { ...r, prevBalance: prevBal, remaining: afterBal, remainingAfter: afterBal };
+  });
+}
+
+async function openStatementReceiptModal() {
+  try {
+    const docs = await getFilteredStatementEnrichedDocs();
+    if (!docs.length) return alert("لا توجد فواتير أو معاملات لعرضها.");
+    const box = document.getElementById("stmtReceiptPreviewBox");
+    box.innerHTML = docs.map((doc) => `<div style="margin-bottom:12px;border-bottom:2px dashed #0f172a;padding-bottom:10px;background:#fff;">${buildReceiptHTML(doc)}</div>`).join("");
+    document.getElementById("stmtReceiptModal").classList.remove("hidden");
+  } catch (err) {
+    alert(err.message || "تعذر تجهيز معاينة الفواتير");
+  }
+}
+
+async function printStatementReceiptsThermal() {
+  try {
+    const docs = await getFilteredStatementEnrichedDocs();
+    if (!docs.length) return alert("لا توجد فواتير للطباعة.");
+    let printed = 0;
+    for (const doc of docs) {
+      const ok = await printReceiptDirectBLE(doc);
+      if (!ok) {
+        alert("لم يتم الاقتران بالبرنتر. اضغط «اقتران البرنتر» أولاً ثم أعد المحاولة.");
+        return;
+      }
+      printed++;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    closeModal("stmtReceiptModal");
+    alert(`تمت الطباعة المباشرة لعدد (${printed}) مستند على البرنتر.`);
+  } catch (err) {
+    alert("تعذر الطباعة المباشرة على البرنتر: " + (err && err.message ? err.message : err));
+  }
+}
+
+async function shareStatementReceiptsPNG() {
+  try {
+    const docs = await getFilteredStatementEnrichedDocs();
+    if (!docs.length) return alert("لا توجد فواتير للمشاركة.");
+    if (typeof html2canvas !== "function") return alert("مكتبة تحويل الصورة غير متاحة حالياً.");
+
+    const area = document.getElementById("printArea");
+    area.innerHTML = `<div style="background:#fff;padding:8px;">${docs.map((doc) => `<div style="margin-bottom:12px;border-bottom:2px dashed #000;padding-bottom:8px;">${buildReceiptHTML(doc)}</div>`).join("")}</div>`;
+    area.style.display = "block";
+    area.style.position = "fixed";
+    area.style.left = "-9999px";
+    area.style.top = "0";
+
+    let canvas;
+    try {
+      canvas = await html2canvas(area.firstElementChild, { scale: 2, backgroundColor: "#ffffff", useCORS: true });
+    } finally {
+      area.style.display = "";
+      area.style.position = "";
+      area.style.left = "";
+      area.style.top = "";
+    }
+
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!blob) return alert("تعذر تجهيز صورة الفواتير");
+
+    const fileName = `statement_receipts_${todayISO()}.png`;
+    const imageFile = new File([blob], fileName, { type: "image/png" });
+
+    if (navigator.canShare && navigator.canShare({ files: [imageFile] }) && typeof navigator.share === "function") {
+      try {
+        await navigator.share({
+          files: [imageFile],
+          title: "فواتير كشف الحساب",
+          text: `فواتير كشف الحساب - ${todayFixed()}`
+        });
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+      }
+    }
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } catch (err) {
+    alert(err.message || "تعذر مشاركة الصورة");
+  }
+}
+
+function openSyncConfirmModal(mode) {
+  pendingSyncMode = mode;
+  const isUpload = mode === "upload";
+  document.getElementById("syncModalTitle").textContent = isUpload ? "تأكيد رفع البيانات" : "تأكيد تحميل البيانات";
+  document.getElementById("syncModalDesc").textContent = isUpload
+    ? "هل تريد رفع الفواتير والمرتجعات والسداد المسجلة محلياً إلى السيرفر؟"
+    : "هل تريد تحميل وتحديث بيانات العملاء والأصناف من السيرفر؟";
+  document.getElementById("syncConfirmBtn").textContent = isUpload ? "تأكيد الرفع" : "تأكيد التحميل";
+  document.getElementById("syncConfirmActions").classList.remove("hidden");
+  document.getElementById("syncProgressWrap").classList.add("hidden");
+  document.getElementById("syncDoneActions").classList.add("hidden"); pendingUploadedA4PdfFile = null; const cBtn = document.getElementById("syncDoneCloseBtn"); if (cBtn) cBtn.textContent = "إغلاق";
+  document.getElementById("syncProgressBar").style.width = "0%";
+  document.getElementById("syncProgressLabel").textContent = "0%";
+  document.getElementById("syncProgressModal").classList.remove("hidden");
+}
+
+function setSyncProgress(pct, label) {
+  const safe = Math.max(0, Math.min(100, pct));
+  document.getElementById("syncProgressBar").style.width = safe + "%";
+  document.getElementById("syncProgressLabel").textContent = label || (safe + "%");
+}
+
+async function runConfirmedSync() {
+  const mode = pendingSyncMode;
+  if (!mode) return;
+  document.getElementById("syncConfirmActions").classList.add("hidden");
+  document.getElementById("syncProgressWrap").classList.remove("hidden");
+  document.getElementById("syncDoneActions").classList.add("hidden");
+  setSyncProgress(15, "جاري الاتصال بالسيرفر... 15%");
+
+  try {
+    const cfg = await getActiveConfig();
+    if (!cfg.scriptUrl) throw new Error("اضبط رابط السكربت أولاً من إعداد النظام.");
+
+    if (mode === "download") {
+      setSyncProgress(40, "جاري تحميل العملاء والأصناف... 40%");
+      const sep = cfg.scriptUrl.includes("?") ? "&" : "?";
+      const [cRes, iRes] = await Promise.all([
+        fetch(`${cfg.scriptUrl}${sep}action=customers&secret=${encodeURIComponent(cfg.secret)}`).then((r) => r.json()),
+        fetch(`${cfg.scriptUrl}${sep}action=items&secret=${encodeURIComponent(cfg.secret)}`).then((r) => r.json())
+      ]);
+      setSyncProgress(75, "جاري حفظ البيانات محلياً... 75%");
+      await txClear("customers");
+      await txClear("items");
+      for (const r of (cRes.rows || [])) await txPut("customers", { id: String(r[0]), code: String(r[0]), name: String(r[1] || ""), prevBalance: Number(r[2] || 0), phone: String(r[3] || ""), address: String(r[4] || "") });
+      for (const r of (iRes.rows || [])) await txPut("items", { id: String(r[0]), code: String(r[0]), name: String(r[1] || ""), stock: Number(r[3] || 0) });
+      await refreshDatalists();
+      setSyncProgress(100, "تم التحميل بنجاح ✓ 100%");
+      document.getElementById("syncDoneActions").classList.remove("hidden");
+    } else {
+      const [invoices, returns, payments] = await Promise.all([txGetAll("invoices"), txGetAll("returns"), txGetAll("payments")]);
+      if (!invoices.length && !returns.length && !payments.length) {
+        throw new Error("لا توجد معاملات محلية لرفعها.");
+      }
+      setSyncProgress(45, "جاري رفع المعاملات... 45%");
+      const sess = getUnifiedSession();
+      const res = await fetch(cfg.scriptUrl, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "mandob_sync",
+          secret: cfg.secret,
+          repId: sess.id,
+          repName: sess.name,
+          invoices,
+          returns,
+          payments
+        })
+      }).then((r) => r.json());
+      if (!res.ok) throw new Error(res.error || "فشل الرفع");
+      setSyncProgress(80, "جاري تحديث الحالة المحلية... 80%");
+      for (const inv of invoices) await txPut("invoices", { ...inv, synced: true });
+      for (const ret of returns) await txPut("returns", { ...ret, synced: true });
+      for (const pay of payments) await txPut("payments", { ...pay, synced: true });
+      await refreshSidebarAndCounters();
+      setSyncProgress(90, "جاري تجهيز ملف الفواتير الاحترافي A4... 90%");
+      pendingUploadedA4PdfFile = null;
+      let a4ErrMsg = "";
+      try {
+        const uploadedDocs = [
+          ...invoices.map((r) => ({ ...r, type: r.type || "sale", kind: r.kind || "invoice" })),
+          ...returns.map((r) => ({ ...r, type: r.type || "return", kind: r.kind || "return" })),
+          ...payments.map((r) => ({ ...r, type: r.type || "payment", kind: r.kind || "payment" }))
+        ];
+        const a4Html = await buildInvoicesListA4HTML(uploadedDocs);
+        if (a4Html) {
+          const sessObj = getUnifiedSession();
+          const fname = `invoices_${sessObj?.id || "rep"}_${todayISO()}_A4.pdf`;
+          pendingUploadedA4PdfFile = await generateA4PDFFileFromHTML(a4Html, fname);
+          if (!pendingUploadedA4PdfFile) {
+            a4ErrMsg = " (تعذر توليد PDF تلقائياً، راجع الاتصال بمكتبتي الطباعة)";
+          }
+        }
+      } catch (e) {
+        a4ErrMsg = " (تنبيه PDF: " + (e && e.message ? e.message : e) + ")";
+      }
+      setSyncProgress(100, pendingUploadedA4PdfFile
+        ? "تم الرفع وتجهيز ملف الفواتير A4 بنجاح ✓ 100% (اضغط إغلاق للمشاركة)"
+        : "تم الرفع بنجاح ✓ 100%" + a4ErrMsg);
+      const closeBtn = document.getElementById("syncDoneCloseBtn");
+      if (closeBtn) closeBtn.textContent = pendingUploadedA4PdfFile ? "إغلاق ومشاركة ملف الفواتير (PDF)" : "إغلاق";
+      document.getElementById("syncDoneActions").classList.remove("hidden");
+    }
+  } catch (err) {
+    setSyncProgress(100, "فشل: " + (err.message || "تعذر إتمام العملية"));
+    document.getElementById("syncDoneActions").classList.remove("hidden");
+  }
+}
+
+
+function toggleBankFields(prefix) {
+  const amtEl = document.getElementById(prefix === "pay" ? "payBank" : "docPayBank");
+  const wrapEl = document.getElementById(prefix === "pay" ? "payBankFields" : "docBankFields");
+  if (!amtEl || !wrapEl) return;
+  const amt = Number(amtEl.value || 0);
+  wrapEl.classList.toggle("hidden", !(amt > 0));
+}
+
+function validateAndCollectBankInfo(amount, receiverId, channelId) {
+  if (!(Number(amount || 0) > 0)) return null;
+  const receiver = (document.getElementById(receiverId)?.value || "").trim();
+  const channel = (document.getElementById(channelId)?.value || "").trim();
+  if (!receiver) {
+    alert("برجاء إدخال اسم المحوَّل له للتسديد البنكي.");
+    document.getElementById(receiverId)?.focus();
+    return null;
+  }
+  if (!channel) {
+    alert("برجاء اختيار اسم البنك / المحفظة (إنستا باي أو فودافون كاش أو تحويل بنكي).");
+    document.getElementById(channelId)?.focus();
+    return null;
+  }
+  return {
+    receiver,
+    channel,
+    summary: `تحويل: ${channel} - إلى: ${receiver}`
+  };
 }

@@ -6,10 +6,10 @@
   <meta name="theme-color" content="#0b1120" />
   <title>نظام المندوب الاحترافي</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css?v=19" />
+  <link rel="stylesheet" href="styles.css?v=19-10" />
   <script defer src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
-  <script defer src="app.js?v=19"></script>
+  <script defer src="app.js?v=19-10"></script>
 </head>
 <body>
   <header class="topbar">
@@ -22,8 +22,8 @@
     </div>
 
     <div class="topbar-group topbar-actions">
-      <button type="button" class="btn btn-download btn-sm" onclick="downloadMasterData()">⬇️ تحميل البيانات</button>
-      <button type="button" class="btn btn-upload btn-sm" onclick="uploadAndArchiveData()">⬆️ رفع البيانات</button>
+      <button type="button" class="btn btn-download btn-sm" onclick="openSyncConfirmModal('download')">⬇️ تحميل البيانات</button>
+      <button type="button" class="btn btn-upload btn-sm" onclick="openSyncConfirmModal('upload')">⬆️ رفع البيانات</button>
       <button type="button" class="btn btn-outline-light btn-sm" onclick="openRepReconcileView()">⚖️ جرد عهدة المندوب</button>
       <button type="button" id="settingsTopBtn" class="btn btn-settings btn-sm" onclick="showView('settingsView')">⚙️ إعداد النظام</button>
       <button type="button" id="pairPrinterBtn" class="btn btn-outline-light btn-sm" onclick="pairPrinter()">
@@ -110,6 +110,7 @@
         <div class="view-header">
           <h2>كشف حساب ومعاملات اليوم</h2>
           <div class="actions-row" style="margin-top:0;">
+            <button type="button" class="btn btn-dark" onclick="openStatementReceiptModal()">🧾 طباعة ريسيت / PNG</button>
             <button type="button" class="btn btn-dark" onclick="printStatementReport()">🖨️ طباعة كشف الحساب</button>
             <button type="button" class="btn btn-primary" onclick="exportStatementA4PDF()">📄 PDF احترافي (A4)</button>
             <button type="button" class="btn btn-success" onclick="exportStatementExcelCSV()">📥 تصدير Excel (تفصيلي بالبنود)</button>
@@ -132,10 +133,6 @@
                 <input id="stmtCustomerSearch" type="text" autocomplete="off" placeholder="اكتب كود أو اسم العميل..." oninput="filterCustomerDropdown('stmt')" onfocus="filterCustomerDropdown('stmt')" onchange="renderStatement()" />
                 <div id="stmtCustomerDropdown" class="search-dd-list hidden"></div>
               </div>
-            </div>
-            <div class="meta-pill">
-              <span class="meta-lbl">الرصيد الختامي الظاهر</span>
-              <strong id="stmtFinalBalance">0.00</strong>
             </div>
           </div>
         </div>
@@ -287,7 +284,9 @@
               </thead>
               <tbody id="docLinesBody"></tbody>
             </table>
-          </div>
+     
+
+          
         </div>
 
         <div class="card">
@@ -335,7 +334,22 @@
             </div>
             <div>
               <label>سداد تحويل بنكي</label>
-              <input id="payBank" type="number" min="0" step="0.01" value="0" oninput="recalcPayment()" />
+              <input id="payBank" type="number" min="0" step="0.01" value="0" oninput="recalcPayment(); toggleBankFields('pay');" />
+            </div>
+          </div>
+          <div id="payBankFields" class="grid-2 mt hidden">
+            <div>
+              <label>اسم المحوَّل له *</label>
+              <input id="payBankReceiver" type="text" placeholder="مثال: أحمد محمد..." />
+            </div>
+            <div>
+              <label>اسم البنك / المحفظة *</label>
+              <select id="payBankChannel" class="select-input">
+                <option value="">اختر (إنستا باي / فودافون كاش / بنك)...</option>
+                <option value="إنستا باي (InstaPay)">إنستا باي (InstaPay)</option>
+                <option value="فودافون كاش (Vodafone Cash)">فودافون كاش (Vodafone Cash)</option>
+                <option value="تحويل بنكي">تحويل بنكي</option>
+              </select>
             </div>
           </div>
           <div class="mt">
@@ -449,7 +463,22 @@
         </div>
         <div>
           <label>سداد تحويل بنكي</label>
-          <input id="docPayBank" type="number" min="0" step="0.01" value="0" oninput="recalcModalDue()" />
+          <input id="docPayBank" type="number" min="0" step="0.01" value="0" oninput="recalcModalDue(); toggleBankFields('doc');" />
+        </div>
+      </div>
+      <div id="docBankFields" class="grid-2 mt hidden">
+        <div>
+          <label>اسم المحوَّل له *</label>
+          <input id="docPayBankReceiver" type="text" placeholder="مثال: أحمد محمد..." />
+        </div>
+        <div>
+          <label>اسم البنك / المحفظة *</label>
+          <select id="docPayBankChannel" class="select-input">
+            <option value="">اختر (إنستا باي / فودافون كاش / بنك)...</option>
+            <option value="إنستا باي (InstaPay)">إنستا باي (InstaPay)</option>
+            <option value="فودافون كاش (Vodafone Cash)">فودافون كاش (Vodafone Cash)</option>
+            <option value="تحويل بنكي">تحويل بنكي</option>
+          </select>
         </div>
       </div>
       <div class="modal-after-pay">
@@ -468,10 +497,10 @@
       <div class="actions-col">
         <button type="button" class="btn btn-success btn-lg" onclick="exportWhatsAppPNG()">📲 مشاركة صورة الفاتورة (PNG)</button>
         <button type="button" class="btn btn-primary btn-lg" onclick="exportA4PDF()">📄 تحميل PDF احترافي (A4)</button>
-        <button type="button" class="btn btn-outline" onclick="exportPDF()">تحميل إيصال حراري PDF (80mm)</button>
+        
         <button type="button" class="btn btn-dark btn-lg" onclick="printThermal80mm()">🖨️ طباعة مباشرة على البرنتر</button>
         
-        <button type="button" class="btn btn-outline" onclick="printThermalSystemDialog()">قائمة طباعة المتصفح / PDF</button>
+        
         <button type="button" class="btn btn-outline" onclick="finishAndClearExport()">إغلاق والبدء في عملية جديدة</button>
       </div>
     </div>
@@ -491,5 +520,38 @@
 
   <div id="printArea" class="print-area"></div>
   <div id="printReportArea" class="print-report-area" style="display:none;"></div>
+
+  <div id="stmtReceiptModal" class="modal hidden">
+    <div class="modal-card" style="max-width:560px;max-height:90vh;overflow-y:auto;">
+      <h3>معاينة الفواتير ريسيت (كأنها ستُطبع)</h3>
+      <div id="stmtReceiptPreviewBox" style="background:#f8fafc;border:1.5px solid #cbd5e1;border-radius:10px;padding:10px;margin-bottom:12px;max-height:55vh;overflow-y:auto;"></div>
+      <div class="actions-col">
+        <button type="button" class="btn btn-dark btn-lg" onclick="printStatementReceiptsThermal()">🖨️ طباعة على البرنتر</button>
+        <button type="button" class="btn btn-success btn-lg" onclick="shareStatementReceiptsPNG()">📲 مشاركة صورة PNG</button>
+        <button type="button" class="btn btn-outline" onclick="closeModal('stmtReceiptModal')">إغلاق</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="syncProgressModal" class="modal hidden">
+    <div class="modal-card" style="max-width:440px;">
+      <h3 id="syncModalTitle">مزامنة البيانات</h3>
+      <p id="syncModalDesc" style="margin:6px 0 12px;color:#475569;font-size:13.5px;font-weight:700;"></p>
+      <div id="syncConfirmActions" class="actions-col" style="margin-bottom:12px;">
+        <button type="button" id="syncConfirmBtn" class="btn btn-primary btn-lg" onclick="runConfirmedSync()">تأكيد</button>
+        <button type="button" class="btn btn-outline" onclick="closeModal('syncProgressModal')">إلغاء</button>
+      </div>
+      <div id="syncProgressWrap" class="hidden">
+        <div class="sync-progress-track">
+          <div id="syncProgressBar" class="sync-progress-fill" style="width:0%;"></div>
+        </div>
+        <div id="syncProgressLabel" style="margin-top:8px;text-align:center;font-weight:800;font-size:13.5px;color:#0f172a;">0%</div>
+      </div>
+      <div id="syncDoneActions" class="hidden" style="margin-top:12px;">
+        <button type="button" id="syncDoneCloseBtn" class="btn btn-success full-w" onclick="closeSyncModalAndSharePDF()">إغلاق</button>
+      </div>
+    </div>
+  </div>
+
 </body>
 </html>
