@@ -342,7 +342,7 @@ function canvasToEscPosRaster(canvas) {
 
 async function writeEscPosChunks(bytes) {
   if (!printerCharacteristic) throw new Error("البرنتر غير متصل");
-  const chunkSize = 160;
+  const chunkSize = 240;
   for (let i = 0; i < bytes.length; i += chunkSize) {
     const chunk = bytes.slice(i, i + chunkSize);
     if (printerCharacteristic.properties.writeWithoutResponse) {
@@ -350,37 +350,117 @@ async function writeEscPosChunks(bytes) {
     } else {
       await printerCharacteristic.writeValue(chunk);
     }
-    await new Promise((r) => setTimeout(r, 18));
+    await new Promise((r) => setTimeout(r, 8));
   }
 }
 
+function ensurePrintLoadingOverlay() {
+  let el = document.getElementById("blePrintLoadingOverlay");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "blePrintLoadingOverlay";
+    el.style.cssText = "position:fixed;inset:0;background:rgba(15,23,42,0.72);z-index:99999;display:none;align-items:center;justify-content:center;padding:16px;";
+    el.innerHTML = `<div style="background:#fff;color:#0f172a;padding:20px 24px;border-radius:14px;max-width:340px;width:100%;text-align:center;box-shadow:0 16px 40px rgba(0,0,0,0.35);font-weight:800;">
+      <div style="font-size:28px;margin-bottom:8px;">🖨️</div>
+      <div id="blePrintLoadingText" style="font-size:15px;">جاري تجهيز الإيصال وإرساله للبرنتر...</div>
+      <div style="margin-top:12px;height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;">
+        <div style="height:100%;width:65%;background:#2563eb;border-radius:999px;"></div>
+      </div>
+    </div>`;
+    document.body.appendChild(el);
+  }
+  return el;
+}
+
+function showPrintLoading(msg) {
+  const el = ensurePrintLoadingOverlay();
+  const txt = document.getElementById("blePrintLoadingText");
+  if (txt) txt.textContent = msg || "جاري الإرسال للبرنتر...";
+  el.style.display = "flex";
+}
+
+function hidePrintLoading() {
+  const el = document.getElementById("blePrintLoadingOverlay");
+  if (el) el.style.display = "none";
+}
+
+function trimCanvasVerticalWhitespace(canvas, threshold = 245) {
+  const ctx = canvas.getContext("2d");
+  const { width, height } = canvas;
+  const data = ctx.getImageData(0, 0, width, height).data;
+
+  let top = 0;
+  let bottom = height - 1;
+
+  const rowHasInk = (y) => {
+    const rowStart = y * width * 4;
+    for (let x = 0; x < width; x++) {
+      const i = rowStart + x * 4;
+      if (data[i + 3] > 20 && (data[i] < threshold || data[i + 1] < threshold || data[i + 2] < threshold)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  while (top < height && !rowHasInk(top)) top++;
+  while (bottom > top && !rowHasInk(bottom)) bottom--;
+
+  const pad = 10;
+  const sy = Math.max(0, top - pad);
+  const sh = Math.max(1, Math.min(height - sy, bottom - top + pad * 2));
+
+  const trimmed = document.createElement("canvas");
+  trimmed.width = width;
+  trimmed.height = sh;
+  trimmed.getContext("2d").drawImage(canvas, 0, sy, width, sh, 0, 0, width, sh);
+  return trimmed;
+}
+
 async function printReceiptDirectBLE(rec) {
-  if (!printerCharacteristic || (printerDevice && printerDevice.gatt && !printerDevice.gatt.connected)) {
-    await pairPrinter();
-  }
-  if (!printerCharacteristic) return false;
-
-  if (typeof html2canvas !== "function") {
-    throw new Error("مكتبة تحويل الإيصال غير متاحة");
-  }
-
-  const area = document.getElementById("printArea");
-  area.innerHTML = buildReceiptHTML(rec);
-  area.style.display = "block";
-  area.style.position = "fixed";
-  area.style.left = "-9999px";
-  area.style.top = "0";
-
+  showPrintLoading("جاري التحقق من اتصال البرنتر...");
   try {
-    const canvas = await html2canvas(area.firstElementChild, { scale: 2, backgroundColor: "#ffffff" });
+    if (!printerCharacteristic || (printerDevice && printerDevice.gatt && !printerDevice.gatt.connected)) {
+      await pairPrinter();
+    }
+    if (!printerCharacteristic) return false;
+
+    if (typeof html2canvas !== "function") {
+      throw new Error("مكتبة تحويل الإيصال غير متاحة");
+    }
+
+    showPrintLoading("جاري ضغط وتجهيز الفاتورة للطباعة...");
+    const area = document.getElementById("printArea");
+    area.innerHTML = buildReceiptHTML(rec);
+    area.style.display = "block";
+    area.style.position = "fixed";
+    area.style.left = "-9999px";
+    area.style.top = "0";
+    area.style.width = "384px";
+
+    let canvas;
+    try {
+      const rawCanvas = await html2canvas(area.firstElementChild, { scale: 1.5, backgroundColor: "#ffffff", useCORS: true });
+      canvas = trimCanvasVerticalWhitespace(rawCanvas);
+    } finally {
+      area.style.display = "";
+      area.style.position = "";
+      area.style.left = "";
+      area.style.top = "";
+      area.style.width = "";
+    }
+
+    showPrintLoading("جاري الإرسال المباشر للبرنتر...");
     const escBytes = canvasToEscPosRaster(canvas);
-    await writeEscPosChunks(escBytes);
+    const tail = new Uint8Array([0x1b, 0x64, 0x03, 0x1d, 0x56, 0x42, 0x00]);
+    const combined = new Uint8Array(escBytes.length + tail.length);
+    combined.set(escBytes, 0);
+    combined.set(tail, escBytes.length);
+
+    await writeEscPosChunks(combined);
     return true;
   } finally {
-    area.style.display = "";
-    area.style.position = "";
-    area.style.left = "";
-    area.style.top = "";
+    hidePrintLoading();
   }
 }
 
@@ -411,7 +491,7 @@ async function sendToBLE(text) {
 }
 
 function resetDocForm() {
-  editingDocId = null; currentLines = []; selectedCustomer = null;
+  editingDocId = null; currentLines = []; selectedCustomer = null; clearDocDraft();
   ["docCustomerSearch", "itemSearch"].forEach((id) => { const el = document.getElementById(id); if (el) el.value = ""; });
   ["docCustomerInfo", "itemStockHint"].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = ""; });
   document.getElementById("docPrevBalance").textContent = "0.00";
@@ -639,6 +719,59 @@ function calcDocTotals() {
   const net = Math.max(0, afterCash - (afterCash * discPct) / 100);
   return { sub, discCash, discPct, discValue: sub - net, net };
 }
+
+const DOC_DRAFT_KEY = "mandob_doc_draft_v1";
+
+function saveDocDraft() {
+  try {
+    const mode = document.getElementById("docMode")?.value || "sale";
+    const custText = document.getElementById("docCustomerSearch")?.value || "";
+    const discCash = document.getElementById("discCash")?.value || 0;
+    const discPct = document.getElementById("discPct")?.value || 0;
+    const note = document.getElementById("docNote")?.value || "";
+    const payload = {
+      editingDocId,
+      docMode: mode,
+      selectedCustomer,
+      custText,
+      currentLines,
+      discCash,
+      discPct,
+      note,
+      savedAt: Date.now()
+    };
+    localStorage.setItem(DOC_DRAFT_KEY, JSON.stringify(payload));
+  } catch (_) {}
+}
+
+function clearDocDraft() {
+  try { localStorage.removeItem(DOC_DRAFT_KEY); } catch (_) {}
+}
+
+async function restoreDocDraftIfAny() {
+  try {
+    const raw = localStorage.getItem(DOC_DRAFT_KEY);
+    if (!raw) return false;
+    const d = JSON.parse(raw);
+    if (!d || (!Array.isArray(d.currentLines) || !d.currentLines.length) && !d.selectedCustomer && !d.note) return false;
+    editingDocId = d.editingDocId || null;
+    const modeEl = document.getElementById("docMode");
+    if (modeEl && d.docMode) modeEl.value = d.docMode;
+    selectedCustomer = d.selectedCustomer || null;
+    const custInp = document.getElementById("docCustomerSearch");
+    if (custInp) custInp.value = d.custText || (selectedCustomer ? `${selectedCustomer.code} - ${selectedCustomer.name}` : "");
+    currentLines = Array.isArray(d.currentLines) ? d.currentLines : [];
+    const dc = document.getElementById("discCash"); if (dc) dc.value = d.discCash ?? 0;
+    const dp = document.getElementById("discPct"); if (dp) dp.value = d.discPct ?? 0;
+    const nt = document.getElementById("docNote"); if (nt) nt.value = d.note || "";
+    renderDocLines();
+    await recalcDoc();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 function recalcDoc() {
   const { sub, discValue, net } = calcDocTotals();
   document.getElementById("subTotalLbl").textContent = sub.toFixed(2);
@@ -686,6 +819,7 @@ async function refreshSidebarAndCounters() {
   document.getElementById("invCount").textContent = invs.length;
   if (typeof renderHomeCustomersCards === "function") renderHomeCustomersCards();
   document.getElementById("payCount").textContent = pays.length;
+  const retEl = document.getElementById("retCount"); if (retEl) retEl.textContent = rets.length;
 
   const combined = [
     ...invs.map((r) => ({ ...r, store: "invoices", label: "فاتورة", amountText: `صافي: ${Number(r.net || 0).toFixed(2)}` })),
@@ -1291,7 +1425,7 @@ async function exportPDF() {
   pdf.addImage(imgData, "PNG", 0, 2, 80, imgH); pdf.save(`${lastSavedRecord.id}.pdf`); finishAndClearExport();
 }
 function closeModal(id) { document.getElementById(id).classList.add("hidden"); }
-window.addEventListener("DOMContentLoaded", () => { initApp().catch((e) => alert("خطأ في تشغيل شاشة المندوب: " + e.message)); });
+window.addEventListener("DOMContentLoaded", () => { initApp().then(() => restoreDocDraftIfAny()).catch((e) => alert("خطأ في تشغيل شاشة المندوب: " + e.message)); });
 
 
 function buildA4SheetHTML(opts) {
