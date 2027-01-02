@@ -527,6 +527,7 @@ function resetPaymentForm() {
 function backToHomeAndReset() { resetDocForm(); resetPaymentForm(); showView("homeView"); }
 
 function showView(viewId) {
+  document.body.classList.toggle("not-home-view", viewId !== "homeView");
   document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
   if (viewId === "salesView" || viewId === "returnView") {
     currentDocType = viewId === "returnView" ? "return" : "sale";
@@ -3610,3 +3611,27 @@ async function restoreLastInvoicePreviewOnLoad() {
     }
   } catch (_) {}
 }
+
+
+(function syncTopbarVisibility() {
+  function apply() {
+    const home = document.getElementById("homeView");
+    const isHome = home && home.classList.contains("active");
+    const modalOpen = ["exportModal", "saveDocModal", "stmtReceiptModal"].some((id) => {
+      const el = document.getElementById(id);
+      return el && !el.classList.contains("hidden");
+    });
+    const printing = document.body.classList.contains("print-receipt")
+      || document.body.classList.contains("print-report")
+      || document.body.classList.contains("print-a4");
+    const hide = !isHome || modalOpen || printing;
+    document.body.classList.toggle("not-home-view", hide);
+    const tb = document.querySelector(".topbar");
+    if (tb) tb.style.display = hide ? "none" : "";
+  }
+  window.addEventListener("DOMContentLoaded", () => {
+    apply();
+    const obs = new MutationObserver(apply);
+    obs.observe(document.body, { attributes: true, subtree: true, attributeFilter: ["class"] });
+  });
+})();
