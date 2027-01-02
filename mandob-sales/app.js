@@ -836,6 +836,7 @@ async function confirmSaveDoc() {
   const record = { id: editingDocId || `${currentDocType}_${Date.now()}`, type: currentDocType, date: todayFixed(), isoDate: todayISO(), repId: sess?.id || "", repName: sess?.name || "", customer: selectedCustomer, lines: [...currentLines], ...totals, payCash, payBank, bankReceiver: bankInfo?.receiver || "", bankChannel: bankInfo?.channel || "", prevBalance: livePrev, remainingAfter };
   await txPut(currentDocType === "return" ? "returns" : "invoices", record);
   lastSavedRecord = record;
+  try { await saveLastInvoicePreviewToIDB(record); } catch (_) {}
   resetDocForm(); closeModal("saveDocModal"); await refreshSidebarAndCounters();
   renderInvoicePreviewBox(record); document.getElementById("exportModal").classList.remove("hidden");
 }
@@ -992,6 +993,7 @@ async function resetAppAndReload(afterMsg = "") {
 }
 
 window.addEventListener("DOMContentLoaded", () => {
+  setTimeout(() => { restoreLastInvoicePreviewOnLoad(); }, 400);
   try {
     const msg = sessionStorage.getItem("mandob_post_reset_msg");
     if (msg) {
@@ -1398,7 +1400,7 @@ function buildReceiptHTML(rec) {
   </div>`;
 }
 async function printThermal80mm() {
-  if (!lastSavedRecord) return;
+  if (!lastSavedRecord) lastSavedRecord = await loadLastInvoicePreviewFromIDB(); if (!lastSavedRecord) return;
   try {
     const ok = await printReceiptDirectBLE(lastSavedRecord);
     if (ok) {
@@ -1932,7 +1934,7 @@ function showDirectImageShareSheet(dataUrl, fileName, blob) {
 
 async function exportWhatsAppPNG(triggerBtn) {
   const btn = triggerBtn || document.getElementById("btnShareInvoiceImg");
-  if (!lastSavedRecord) return alert("لا يوجد مستند محفوظ للمشاركة");
+  if (!lastSavedRecord) lastSavedRecord = await loadLastInvoicePreviewFromIDB(); if (!lastSavedRecord) return alert("لا يوجد مستند محفوظ للمشاركة");
   setExportBtnBusy(btn, true, "جاري تجهيز ومشاركة الصورة...");
   if (typeof showPrintLoading === "function") {
     showPrintLoading("جاري تجهيز صورة الفاتورة للمشاركة...");
@@ -2104,7 +2106,7 @@ async function renderHTMLToA4PDF(html, filename) {
 }
 
 async function exportA4PDF(triggerBtn) {
-  if (!lastSavedRecord) return alert("لا يوجد مستند محفوظ لتصديره");
+  if (!lastSavedRecord) lastSavedRecord = await loadLastInvoicePreviewFromIDB(); if (!lastSavedRecord) return alert("لا يوجد مستند محفوظ لتصديره");
   const btn = triggerBtn || document.getElementById("btnDownloadInvoiceA4");
   setExportBtnBusy(btn, true, "جاري تجهيز وتحميل A4...");
   if (typeof showPrintLoading === "function") showPrintLoading("جاري تجهيز وتحميل الفاتورة A4 (PDF)...");
@@ -3567,4 +3569,44 @@ function showQuickActionBanner(msg) {
   banner.classList.add("show");
   clearTimeout(window.__quickBannerTimer);
   window.__quickBannerTimer = setTimeout(() => banner.classList.remove("show"), 2600);
+}
+
+
+const LAST_PREVIEW_KEY = "last_invoice_preview_v1";
+
+async function saveLastInvoicePreviewToIDB(record) {
+  if (!record) return;
+  const payload = { id: LAST_PREVIEW_KEY, record, updatedAt: Date.now() };
+  try {
+    await txPut("drafts", payload);
+  } catch (_) {}
+  try {
+    localStorage.setItem("mandob_last_preview_v1", JSON.stringify(payload));
+  } catch (_) {}
+}
+
+async function loadLastInvoicePreviewFromIDB() {
+  try {
+    const rec = await txGet("drafts", LAST_PREVIEW_KEY);
+    if (rec && rec.record) return rec.record;
+  } catch (_) {}
+  try {
+    const raw = localStorage.getItem("mandob_last_preview_v1");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.record) return parsed.record;
+    }
+  } catch (_) {}
+  return null;
+}
+
+async function restoreLastInvoicePreviewOnLoad() {
+  const rec = await loadLastInvoicePreviewFromIDB();
+  if (!rec) return;
+  lastSavedRecord = rec;
+  try {
+    if (typeof renderInvoicePreviewBox === "function") {
+      await renderInvoicePreviewBox(rec);
+    }
+  } catch (_) {}
 }
