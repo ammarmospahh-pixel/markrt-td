@@ -6,10 +6,10 @@
   <meta name="theme-color" content="#0b1120" />
   <title>نظام المندوب الاحترافي</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css?v=19-35" />
+  <link rel="stylesheet" href="styles.css?v=19-36" />
   <script defer src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
-  <script defer src="app.js?v=19-35"></script>
+  <script defer src="app.js?v=19-36"></script>
 </head>
 <body>
   <header class="topbar">
@@ -485,7 +485,7 @@
         المتبقي بعد السداد: <strong id="modalAfterPayRem">0.00</strong>
       </div>
       <div class="actions-row">
-        <button type="button" class="btn btn-success full-w" onclick="confirmSaveDoc()">تأكيد وحفظ نهائي</button>
+        <button id="btnConfirmSaveDoc" type="button" class="btn btn-success full-w" onclick="confirmSaveDoc(this)">تأكيد وحفظ نهائي</button>
         <button type="button" class="btn btn-outline full-w" onclick="closeModal('saveDocModal')">إلغاء</button>
       </div>
     </div>

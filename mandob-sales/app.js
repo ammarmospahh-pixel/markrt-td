@@ -825,7 +825,19 @@ function recalcModalDue() {
   const paid = Number(document.getElementById("docPayCash").value || 0) + Number(document.getElementById("docPayBank").value || 0);
   document.getElementById("modalAfterPayRem").textContent = (currentDocType === "return" ? grandDue + paid : grandDue - paid).toFixed(2);
 }
-async function confirmSaveDoc() {
+async function confirmSaveDoc(triggerBtn) {
+  const btn = triggerBtn || document.getElementById("btnConfirmSaveDoc");
+  if (btn && btn.dataset.saving === "1") return;
+  if (btn) {
+    btn.dataset.saving = "1";
+    setExportBtnBusy(btn, true, "جاري الحفظ النهائي...");
+  }
+  if (typeof showPrintLoading === "function") {
+    showPrintLoading("جاري تأكيد وحفظ الفاتورة نهائياً...");
+  }
+  await new Promise((r) => setTimeout(r, 30));
+  try {
+
   const sess = getUnifiedSession();
   const totals = calcDocTotals();
   const payCash = Number(document.getElementById("docPayCash").value || 0);
@@ -840,6 +852,14 @@ async function confirmSaveDoc() {
   try { await saveLastInvoicePreviewToIDB(record); } catch (_) {}
   resetDocForm(); closeModal("saveDocModal"); await refreshSidebarAndCounters();
   renderInvoicePreviewBox(record); document.getElementById("exportModal").classList.remove("hidden");
+
+  } finally {
+    if (typeof hidePrintLoading === "function") hidePrintLoading();
+    if (btn) {
+      btn.dataset.saving = "0";
+      setExportBtnBusy(btn, false);
+    }
+  }
 }
 function finishAndClearExport() { closeModal("exportModal"); resetDocForm(); resetPaymentForm(); }
 async function refreshSidebarAndCounters() {

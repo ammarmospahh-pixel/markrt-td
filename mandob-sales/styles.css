@@ -828,3 +828,11 @@ body:has(#saveDocModal:not(.hidden)) .topbar,
 body:has(#stmtReceiptModal:not(.hidden)) .topbar {
   display: none !important;
 }
+
+
+#saveDocModal .actions-row .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
