@@ -1919,8 +1919,8 @@ async function renderInvoicePreviewBox(rec) {
   if (!box) return;
   if (!rec) { box.innerHTML = ""; return; }
   box.innerHTML = `<div class="invoice-preview-scale">${buildReceiptHTML(rec)}</div>`;
-  try { await prepareReceiptImageCache(rec); } catch (_) {}
 }
+
 function showDirectImageShareSheet(dataUrl, fileName, blob) {
   let modal = document.getElementById("directImageShareModal");
   if (!modal) {
@@ -3622,16 +3622,16 @@ async function loadLastInvoicePreviewFromIDB() {
 }
 
 async function restoreLastInvoicePreviewOnLoad() {
-  const rec = await loadLastInvoicePreviewFromIDB();
-  if (!rec) return;
-  lastSavedRecord = rec;
   try {
-    if (typeof renderInvoicePreviewBox === "function") {
-      await renderInvoicePreviewBox(rec);
+    const rec = await loadLastInvoicePreviewFromIDB();
+    if (!rec) return;
+    lastSavedRecord = rec;
+    const box = document.getElementById("invoicePreviewBox");
+    if (box && typeof buildReceiptHTML === "function") {
+      box.innerHTML = `<div class="invoice-preview-scale">${buildReceiptHTML(rec)}</div>`;
     }
   } catch (_) {}
 }
-
 
 (function syncTopbarVisibility() {
   function apply() {
