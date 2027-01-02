@@ -837,7 +837,7 @@ async function confirmSaveDoc() {
   await txPut(currentDocType === "return" ? "returns" : "invoices", record);
   lastSavedRecord = record;
   resetDocForm(); closeModal("saveDocModal"); await refreshSidebarAndCounters();
-  document.getElementById("exportModal").classList.remove("hidden");
+  renderInvoicePreviewBox(record); document.getElementById("exportModal").classList.remove("hidden");
 }
 function finishAndClearExport() { closeModal("exportModal"); resetDocForm(); resetPaymentForm(); }
 async function refreshSidebarAndCounters() {
@@ -1348,25 +1348,55 @@ function buildInvoiceFooterHTML(compact = false) {
 function buildReceiptHTML(rec) {
   const titleMap = { sale: "فاتورة مبيعات", return: "إشعار مرتجع عميل", payment: "إيصال استلام نقدية" };
   const hasLines = Array.isArray(rec.lines) && rec.lines.length > 0;
-  const linesTable = hasLines ? `<table style="width:100%;border-collapse:collapse;margin:8px 0;font-size:11px;"><thead><tr style="background:#0f172a;color:#fff;"><th style="padding:5px 4px;text-align:right;">الصنف</th><th style="padding:5px 3px;">كمية</th><th style="padding:5px 3px;">سعر</th><th style="padding:5px 4px;text-align:left;">إجمالي</th></tr></thead><tbody>${rec.lines.map((l, i) => `<tr style="background:${i % 2 ? "#f8fafc" : "#fff"};"><td style="padding:5px 4px;border:1px solid #cbd5e1;font-weight:700;">${l.name}</td><td style="padding:5px 3px;border:1px solid #cbd5e1;text-align:center;">${l.qty}</td><td style="padding:5px 3px;border:1px solid #cbd5e1;text-align:center;">${Number(l.price).toFixed(2)}</td><td style="padding:5px 4px;border:1px solid #cbd5e1;text-align:left;font-weight:700;">${Number(l.total).toFixed(2)}</td></tr>`).join("")}</tbody></table>` : "";
-  const prev = Number(rec.prevBalance || 0); const net = Number(rec.net || 0); const paid = Number(rec.payCash || 0) + Number(rec.payBank || 0);
-  const finalRem = rec.remaining !== undefined ? Number(rec.remaining) : Number(rec.remainingAfter !== undefined ? rec.remainingAfter : (rec.type === "return" ? prev - net + paid : prev + net - paid));
-  return `<div dir="rtl" style="width:76mm;margin:0 auto;padding:8px;background:#fff;color:#0f172a;border:1.5px solid #0f172a;border-radius:6px;"><div style="text-align:center;border-bottom:2px solid #0f172a;padding-bottom:6px;margin-bottom:6px;"><div style="font-size:16px;font-weight:800;">${titleMap[rec.type] || "مستند"}</div><div style="font-size:10px;color:#475569;">رقم المستند: ${rec.id} | المندوب: ${rec.repName || ""}</div></div><div style="font-size:11px;line-height:1.6;background:#f8fafc;padding:6px;border-radius:4px;border:1px solid #e2e8f0;margin-bottom:6px;"><div><strong>التاريخ:</strong> ${rec.date}</div><div><strong>العميل:</strong> ${rec.customer?.name || "-"} (${rec.customer?.code || ""})</div>${rec.note ? `<div><strong>ملاحظة:</strong> ${rec.note}</div>` : ""}</div>${linesTable}<div style="font-size:11.5px;border-top:1.5px dashed #0f172a;padding-top:6px;line-height:1.7;"><div style="display:flex;justify-content:space-between;"><span>الحساب السابق:</span><strong>${prev.toFixed(2)}</strong></div>${hasLines ? `<div style="display:flex;justify-content:space-between;"><strong>صافي ${rec.type === "return" ? "المرتجع" : "الفاتورة"}:</strong><strong>${net.toFixed(2)}</strong></div>` : ""}<div style="display:flex;justify-content:space-between;"><span>سداد نقدي:</span><span>${Number(rec.payCash || 0).toFixed(2)}</span></div><div style="display:flex;justify-content:space-between;"><span>سداد بنكي:</span><span>${Number(rec.payBank || 0).toFixed(2)}</span></div><div style="display:flex;justify-content:space-between;background:#0f172a;color:#fff;padding:5px 7px;border-radius:4px;margin-top:5px;font-size:13px;"><strong>الرصيد المتبقي الحالي:</strong><strong>${finalRem.toFixed(2)}</strong></div></div>${buildInvoiceFooterHTML(true)}</div>`;
+  const linesTable = hasLines
+    ? `<table style="width:100%;border-collapse:collapse;margin:6px 0;font-size:10.5px;table-layout:fixed;">
+        <thead>
+          <tr style="background:#0f172a;color:#fff;">
+            <th style="padding:4px 4px;text-align:right;width:48%;">الصنف</th>
+            <th style="padding:4px 2px;text-align:center;width:13%;">كمية</th>
+            <th style="padding:4px 2px;text-align:center;width:18%;">سعر</th>
+            <th style="padding:4px 4px;text-align:left;width:21%;">إجمالي</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rec.lines.map((l, i) => `
+            <tr style="background:${i % 2 ? "#f8fafc" : "#fff"};">
+              <td style="padding:4px 4px;border:1px solid #cbd5e1;font-weight:700;word-break:break-word;">${l.name}</td>
+              <td style="padding:4px 2px;border:1px solid #cbd5e1;text-align:center;">${l.qty}</td>
+              <td style="padding:4px 2px;border:1px solid #cbd5e1;text-align:center;">${Number(l.price).toFixed(2)}</td>
+              <td style="padding:4px 4px;border:1px solid #cbd5e1;text-align:left;font-weight:700;">${Number(l.total).toFixed(2)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>`
+    : "";
+  const prev = Number(rec.prevBalance || 0);
+  const net = Number(rec.net || 0);
+  const paid = Number(rec.payCash || 0) + Number(rec.payBank || 0);
+  const finalRem = rec.remaining !== undefined
+    ? Number(rec.remaining)
+    : Number(rec.remainingAfter !== undefined ? rec.remainingAfter : (rec.type === "return" ? prev - net + paid : prev + net - paid));
+  return `<div dir="rtl" style="width:74mm;box-sizing:border-box;margin:0 auto;padding:7px;background:#fff;color:#0f172a;border:1px solid #94a3b8;border-radius:6px;font-family:Tahoma,Arial,sans-serif;">
+    <div style="text-align:center;border-bottom:1.5px solid #0f172a;padding-bottom:5px;margin-bottom:5px;">
+      <div style="font-size:15px;font-weight:800;line-height:1.25;">${titleMap[rec.type] || "مستند"}</div>
+      <div style="font-size:9.5px;color:#475569;line-height:1.35;">رقم المستند: ${rec.id} | المندوب: ${rec.repName || ""}</div>
+    </div>
+    <div style="font-size:10.5px;line-height:1.5;background:#f8fafc;padding:5px 6px;border-radius:4px;border:1px solid #e2e8f0;margin-bottom:5px;">
+      <div><strong>التاريخ:</strong> ${rec.date}</div>
+      <div><strong>العميل:</strong> ${rec.customer?.name || "-"} (${rec.customer?.code || ""})</div>
+      ${rec.note ? `<div><strong>ملاحظة:</strong> ${rec.note}</div>` : ""}
+    </div>
+    ${linesTable}
+    <div style="font-size:10.5px;border-top:1px dashed #64748b;padding-top:5px;line-height:1.55;">
+      <div style="display:flex;justify-content:space-between;"><span>الحساب السابق:</span><strong>${prev.toFixed(2)}</strong></div>
+      ${hasLines ? `<div style="display:flex;justify-content:space-between;"><span>صافي ${rec.type === "return" ? "المرتجع" : "الفاتورة"}:</span><strong>${net.toFixed(2)}</strong></div>` : ""}
+      <div style="display:flex;justify-content:space-between;"><span>سداد نقدي:</span><span>${Number(rec.payCash || 0).toFixed(2)}</span></div>
+      <div style="display:flex;justify-content:space-between;"><span>سداد بنكي:</span><span>${Number(rec.payBank || 0).toFixed(2)}</span></div>
+      <div style="display:flex;justify-content:space-between;background:#0f172a;color:#fff;padding:4px 7px;border-radius:4px;margin-top:4px;font-size:11.5px;font-weight:800;"><span>الرصيد المتبقي الحالي:</span><span>${finalRem.toFixed(2)}</span></div>
+    </div>
+    ${typeof buildInvoiceFooterHTML === "function" ? buildInvoiceFooterHTML(true) : ""}
+  </div>`;
 }
-function triggerPrintMode(modeClass, html) {
-  document.body.classList.remove("print-receipt", "print-report");
-  document.body.classList.add(modeClass);
-  if (modeClass === "print-receipt") {
-    document.getElementById("printArea").innerHTML = html;
-  } else {
-    document.getElementById("printReportArea").innerHTML = html;
-  }
-  window.print();
-  setTimeout(() => {
-    document.body.classList.remove("print-receipt", "print-report");
-  }, 500);
-}
-
 async function printThermal80mm() {
   if (!lastSavedRecord) return;
   try {
@@ -1722,57 +1752,245 @@ function printReconcileReport() {
   triggerPrintMode("print-report", html);
 }
 
-async function exportWhatsAppPNG() {
-  if (!lastSavedRecord) return alert("لا يوجد مستند محفوظ للمشاركة");
-  if (typeof html2canvas !== "function") return alert("مكتبة تحويل الصورة غير متاحة، تأكد من تحميل الصفحة مرة بالإنترنت.");
+window.__EMBEDDED_QR_URI = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAANwAAADcAQAAAAAzIfIsAAACaUlEQVR42u2YQZKcOBBFXxYVIXbCKy+pixjVwbq76GhHzK1moHwRuIHYiQia7wXdYc+47JnZFFo4N4AygC/0f36RJn4a04FfxO9kpsnJzOw8n468VkztdKA3M8t1KkFKML6e4LO3ugNJ3Y6AZAdwQzH8MbZY/FQyW5k3E+bAuPiWx+pLyp+3blhgWqb23oDireR7Aax+TJoEJUfwrT9MT+CU9vp8R6A3CH8btW0G3+4c53AcHyuLKm8/troLWvQWiULSS8S/jyhmWTXPc7CzH5bRbOGJ6xTKTIWEFBuC5AZqxYukdaNmFt82/oj2TfbUikWEEBsCd0N7A1DjVieJ+iUW0ST1iVTnSE0k9VoJqd7Ec5HUuU5DrmhXt7qOeqkXLlJsXJ/uuNj/V0ghAVIxFGp96/sImTLhAFyd1Nlp4bViWqfHj30KuwE6gv/LIKTyuIjPseLqst1+bI60OlEv9Ut88CvQuC6TxY43a3zCaaEYHvxzDDFIN4RU3QXQL9+JFC01TluRav3qO94u434WSQqJhQfgsjnmd4AsL2p2BHUapA1v43p1+VZNgJAo1PrFt37d/D1f/+xcR71QxItWGtcn9vTP1LXfqexPWACGb3sTQkJqKSJ+hc38435VU5LTUiteoqlzSiRy3cebmZ3TyNhG/KVquEJZ7/Qb9N+6H3YqhueKSREaQtoT0Fu0P2+NpPr5tPUHz7OV/f5uX47b8bm6AvyzV1MM+BZ8rz7tt9jH95NUQhHxmj6szYzGXHs1phXc8BoezSpVn0pcR70joN6s/Bcm1FAMl4jv5sN8nk85yt5+t9z3SX4FLXef+AAeflUAAAAASUVORK5CYII=";
+window.__preparedReceiptImage = null;
 
-  const area = document.getElementById("printArea");
-  area.innerHTML = buildReceiptHTML(lastSavedRecord);
-  area.style.display = "block";
-  area.style.position = "fixed";
-  area.style.left = "-9999px";
-  area.style.top = "0";
+function renderInvoiceReceiptFallbackCanvas(rec) {
+  const titleMap = { sale: "فاتورة مبيعات", return: "إشعار مرتجع عميل", payment: "إيصال استلام نقدية" };
+  const lines = Array.isArray(rec.lines) ? rec.lines : [];
+  const W = 720;
+  const lineH = 42;
+  const H = 430 + lines.length * lineH;
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
 
-  let canvas;
-  try {
-    canvas = await html2canvas(area.firstElementChild, { scale: 2, backgroundColor: "#ffffff", useCORS: true });
-  } finally {
-    area.style.display = "";
-    area.style.position = "";
-    area.style.left = "";
-    area.style.top = "";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = "#0f172a";
+  ctx.lineWidth = 4;
+  ctx.strokeRect(16, 16, W - 32, H - 32);
+
+  ctx.direction = "rtl";
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#0f172a";
+  ctx.font = "bold 30px Tahoma, Arial, sans-serif";
+  ctx.fillText(titleMap[rec.type] || "مستند", W / 2, 66);
+
+  ctx.font = "20px Tahoma, Arial, sans-serif";
+  ctx.fillStyle = "#475569";
+  ctx.fillText(`رقم المستند: ${rec.id || "-"} | المندوب: ${rec.repName || "-"}`, W / 2, 102);
+
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#0f172a";
+  ctx.font = "bold 22px Tahoma, Arial, sans-serif";
+  ctx.fillText(`التاريخ: ${rec.date || "-"}`, W - 40, 152);
+  ctx.fillText(`العميل: ${rec.customer?.name || "-"} (${rec.customer?.code || ""})`, W - 40, 188);
+
+  let y = 230;
+  if (lines.length) {
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(32, y - 28, W - 64, 38);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 20px Tahoma, Arial, sans-serif";
+    ctx.fillText("الصنف", W - 46, y - 2);
+    ctx.textAlign = "center";
+    ctx.fillText("كمية", 290, y - 2);
+    ctx.fillText("سعر", 190, y - 2);
+    ctx.textAlign = "left";
+    ctx.fillText("إجمالي", 46, y - 2);
+    y += 34;
+
+    ctx.font = "20px Tahoma, Arial, sans-serif";
+    lines.forEach((l, idx) => {
+      if (idx % 2 === 1) {
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillRect(32, y - 26, W - 64, lineH);
+      }
+      ctx.fillStyle = "#0f172a";
+      ctx.textAlign = "right";
+      ctx.fillText(String(l.name || "").slice(0, 26), W - 46, y);
+      ctx.textAlign = "center";
+      ctx.fillText(String(l.qty || 0), 290, y);
+      ctx.fillText(Number(l.price || 0).toFixed(2), 190, y);
+      ctx.textAlign = "left";
+      ctx.fillText(Number(l.total || 0).toFixed(2), 46, y);
+      y += lineH;
+    });
   }
 
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
-  if (!blob) return alert("تعذر تجهيز صورة الفاتورة");
+  y += 16;
+  const prev = Number(rec.prevBalance || 0);
+  const net = Number(rec.net || 0);
+  const paid = Number(rec.payCash || 0) + Number(rec.payBank || 0);
+  const finalRem = rec.remaining !== undefined
+    ? Number(rec.remaining)
+    : Number(rec.remainingAfter !== undefined ? rec.remainingAfter : (rec.type === "return" ? prev - net + paid : prev + net - paid));
 
-  const fileName = `${lastSavedRecord.id || "invoice"}.png`;
-  const imageFile = new File([blob], fileName, { type: "image/png" });
+  const rows = [
+    ["الحساب السابق:", prev.toFixed(2)],
+    ["صافي المستند:", net.toFixed(2)],
+    ["المدفوع:", paid.toFixed(2)],
+    ["الرصيد المتبقي:", finalRem.toFixed(2)]
+  ];
+  rows.forEach(([lbl, val], i) => {
+    ctx.font = i === 3 ? "bold 24px Tahoma, Arial, sans-serif" : "21px Tahoma, Arial, sans-serif";
+    ctx.fillStyle = "#0f172a";
+    ctx.textAlign = "right";
+    ctx.fillText(lbl, W - 44, y);
+    ctx.textAlign = "left";
+    ctx.fillText(val, 44, y);
+    y += 34;
+  });
 
-  // فتح نافذة مشاركة النظام مباشرة (تختار منها واتساب وتحدد الشخص وتُرسل كصورة PNG فوراً)
-  if (navigator.canShare && navigator.canShare({ files: [imageFile] }) && typeof navigator.share === "function") {
+  return canvas;
+}
+
+async function buildReceiptPNGBlob(rec) {
+  let canvas = null;
+  if (typeof html2canvas === "function") {
+    const area = document.getElementById("printArea");
+    area.innerHTML = buildReceiptHTML(rec);
+    area.style.display = "block";
+    area.style.position = "fixed";
+    area.style.left = "-9999px";
+    area.style.top = "0";
+    area.style.width = "384px";
     try {
-      await navigator.share({
-        files: [imageFile],
-        title: `فاتورة ${lastSavedRecord.customer?.name || ""}`,
-        text: `مستند رقم ${lastSavedRecord.id} - ${lastSavedRecord.customer?.name || ""}`
-      });
-      finishAndClearExport();
+      const target = area.firstElementChild || area;
+      canvas = await html2canvas(target, { scale: 2, backgroundColor: "#ffffff", useCORS: false, allowTaint: true });
+    } catch (_) {
+      canvas = null;
+    } finally {
+      area.style.display = "";
+      area.style.position = "";
+      area.style.left = "";
+      area.style.top = "";
+      area.style.width = "";
+    }
+  }
+  if (!canvas) {
+    canvas = renderInvoiceReceiptFallbackCanvas(rec);
+  }
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  return { blob, dataUrl: canvas.toDataURL("image/png") };
+}
+
+async function prepareReceiptImageCache(rec) {
+  if (!rec) { window.__preparedReceiptImage = null; return null; }
+  try {
+    const { blob, dataUrl } = await buildReceiptPNGBlob(rec);
+    const fileName = `${rec.id || "invoice"}.png`;
+    const file = blob ? new File([blob], fileName, { type: "image/png" }) : null;
+    window.__preparedReceiptImage = { id: rec.id, blob, file, fileName, dataUrl };
+    return window.__preparedReceiptImage;
+  } catch (_) {
+    window.__preparedReceiptImage = null;
+    return null;
+  }
+}
+
+async function renderInvoicePreviewBox(rec) {
+  const box = document.getElementById("invoicePreviewBox");
+  if (!box) return;
+  if (!rec) { box.innerHTML = ""; return; }
+  box.innerHTML = `<div class="invoice-preview-scale">${buildReceiptHTML(rec)}</div>`;
+  try { await prepareReceiptImageCache(rec); } catch (_) {}
+}
+function showDirectImageShareSheet(dataUrl, fileName, blob) {
+  let modal = document.getElementById("directImageShareModal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "directImageShareModal";
+    modal.className = "modal";
+    modal.innerHTML = `
+      <div class="modal-card" style="width:min(460px,95vw);max-height:92vh;overflow-y:auto;text-align:center;">
+        <h3 style="margin-bottom:6px;">صورة الفاتورة جاهزة للمشاركة</h3>
+        <p style="font-size:13px;color:#334155;margin:0 0 10px;">اضغط مطولاً على الصورة واختر <strong>مشاركة</strong> أو <strong>نسخ</strong> لإرسالها فوراً:</p>
+        <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:8px;margin-bottom:10px;">
+          <img id="directSharePreviewImg" alt="صورة الفاتورة" style="max-width:100%;height:auto;border-radius:6px;display:block;margin:0 auto;" />
+        </div>
+        <div class="actions-col">
+          <a id="directShareDownloadLink" class="btn btn-primary btn-lg" style="text-decoration:none;display:block;">⬇️ حفظ الصورة (PNG)</a>
+          <button type="button" class="btn btn-outline" onclick="document.getElementById('directImageShareModal').classList.add('hidden')">إغلاق</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+  }
+  const img = document.getElementById("directSharePreviewImg");
+  const dl = document.getElementById("directShareDownloadLink");
+  if (img) img.src = dataUrl;
+  if (dl) {
+    const href = blob ? URL.createObjectURL(blob) : dataUrl;
+    dl.href = href;
+    dl.download = fileName;
+  }
+  modal.classList.remove("hidden");
+}
+
+async function exportWhatsAppPNG(triggerBtn) {
+  const btn = triggerBtn || document.getElementById("btnShareInvoiceImg");
+  if (!lastSavedRecord) return alert("لا يوجد مستند محفوظ للمشاركة");
+  setExportBtnBusy(btn, true, "جاري تجهيز ومشاركة الصورة...");
+  if (typeof showPrintLoading === "function") {
+    showPrintLoading("جاري تجهيز صورة الفاتورة للمشاركة...");
+  }
+
+  let pack = (window.__preparedReceiptImage && window.__preparedReceiptImage.id === lastSavedRecord.id)
+    ? window.__preparedReceiptImage
+    : null;
+  if (!pack) {
+    pack = await prepareReceiptImageCache(lastSavedRecord);
+  }
+
+  const fileName = pack?.fileName || `${lastSavedRecord.id || "invoice"}.png`;
+  const shareTitle = `فاتورة ${lastSavedRecord.customer?.name || ""}`.trim();
+  const shareText = `مستند رقم ${lastSavedRecord.id} - ${lastSavedRecord.customer?.name || ""}`;
+
+  if (pack?.file && typeof navigator.share === "function") {
+    try {
+      if (typeof hidePrintLoading === "function") hidePrintLoading();
+      setExportBtnBusy(btn, false);
+      await navigator.share({ files: [pack.file], title: shareTitle, text: shareText });
       return;
     } catch (err) {
-      if (err && err.name === "AbortError") return; // المستخدم أغلق نافذة المشاركة
+      if (err && err.name === "AbortError") { setExportBtnBusy(btn, false); return; }
+      try {
+        await navigator.share({ files: [pack.file] });
+        return;
+      } catch (err2) {
+        if (err2 && err2.name === "AbortError") { setExportBtnBusy(btn, false); return; }
+      }
     }
   }
 
-  // بديل في حال فتح الصفحة من متصفح ديسكتوب لا يدعم مشاركة الملفات
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = fileName;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
-  alert("تم تجهيز صورة الفاتورة PNG (متصفحك لا يدعم المشاركة المباشرة للملفات، يمكنك مشاركتها من الموبايل مباشرة).");
-  finishAndClearExport();
+  if (pack?.blob && navigator.clipboard && typeof window.ClipboardItem === "function") {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": pack.blob })]);
+    } catch (_) {}
+  }
+
+  if (pack?.blob) {
+    try {
+      const url = URL.createObjectURL(pack.blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 8000);
+    } catch (_) {}
+  }
+
+  if (typeof hidePrintLoading === "function") hidePrintLoading();
+      setExportBtnBusy(btn, false);
+
+  if (pack?.dataUrl) {
+    showDirectImageShareSheet(pack.dataUrl, fileName, pack.blob);
+  }
 }
 async function exportPDF() {
   if (!lastSavedRecord || typeof html2canvas !== "function" || !window.jspdf) return alert("استخدم الطباعة أو تأكد من الإنترنت.");
@@ -1885,8 +2103,12 @@ async function renderHTMLToA4PDF(html, filename) {
   setTimeout(() => document.body.classList.remove("print-report", "print-a4"), 600);
 }
 
-async function exportA4PDF() {
+async function exportA4PDF(triggerBtn) {
   if (!lastSavedRecord) return alert("لا يوجد مستند محفوظ لتصديره");
+  const btn = triggerBtn || document.getElementById("btnDownloadInvoiceA4");
+  setExportBtnBusy(btn, true, "جاري تجهيز وتحميل A4...");
+  if (typeof showPrintLoading === "function") showPrintLoading("جاري تجهيز وتحميل الفاتورة A4 (PDF)...");
+  await new Promise((r) => setTimeout(r, 40));
   const r = lastSavedRecord;
   const titleMap = { sale: "فاتورة مبيعات رسمية (A4)", return: "إشعار مرتجع عميل (A4)", payment: "إيصال استلام نقدية / تحصيل (A4)" };
   const prev = Number(r.prevBalance || 0);
@@ -1917,7 +2139,13 @@ async function exportA4PDF() {
     notes: r.note || "يرجى مراجعة الرصيد المتبقي قبل المغادرة."
   });
 
-  await renderHTMLToA4PDF(html, `${r.id}_A4.pdf`);
+  try {
+    await renderHTMLToA4PDF(html, `${r.id}_A4.pdf`);
+    showQuickActionBanner("✅ تم تحميل فاتورة A4 بنجاح");
+  } finally {
+    setExportBtnBusy(btn, false);
+    if (typeof hidePrintLoading === "function") hidePrintLoading();
+  }
   finishAndClearExport();
 }
 
@@ -3309,4 +3537,34 @@ async function pickCatalogItemToInvoice(code) {
     await recalcDoc();
   }
   await renderCatalogPickerList();
+}
+
+
+function setExportBtnBusy(btn, busy, loadingText) {
+  if (!btn) return;
+  if (busy) {
+    if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.classList.add("btn-is-loading");
+    btn.innerHTML = `<span class="btn-inline-spinner"></span> ${loadingText}`;
+    if (navigator.vibrate) { try { navigator.vibrate(25); } catch (_) {} }
+  } else {
+    btn.disabled = false;
+    btn.classList.remove("btn-is-loading");
+    if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
+  }
+}
+
+function showQuickActionBanner(msg) {
+  let banner = document.getElementById("quickActionBanner");
+  if (!banner) {
+    banner = document.createElement("div");
+    banner.id = "quickActionBanner";
+    banner.className = "quick-action-banner";
+    document.body.appendChild(banner);
+  }
+  banner.textContent = msg;
+  banner.classList.add("show");
+  clearTimeout(window.__quickBannerTimer);
+  window.__quickBannerTimer = setTimeout(() => banner.classList.remove("show"), 2600);
 }

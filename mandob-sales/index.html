@@ -6,10 +6,10 @@
   <meta name="theme-color" content="#0b1120" />
   <title>نظام المندوب الاحترافي</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css?v=19-27" />
+  <link rel="stylesheet" href="styles.css?v=19-33" />
   <script defer src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
-  <script defer src="app.js?v=19-27"></script>
+  <script defer src="app.js?v=19-33"></script>
 </head>
 <body>
   <header class="topbar">
@@ -250,8 +250,8 @@
           <h3 class="card-subtitle">إضافة أصناف الفاتورة</h3>
           <div class="item-picker-bar">
             <div class="item-picker-search">
-              <!-- <label>بحث سريع عن صنف</label> -->
-              <!-- <div class="search-dd-wrap">
+              <!-- <label>بحث سريع عن صنف</label>
+              <div class="search-dd-wrap">
                 <input id="itemSearch" type="text" autocomplete="off" placeholder="ابحث بالكود أو اسم الصنف..." oninput="filterItemDropdown()" onfocus="filterItemDropdown()" onchange="onItemSearchPreview()" />
                 <div id="itemDropdown" class="search-dd-list hidden"></div>
               </div> -->
@@ -492,15 +492,13 @@
   </div>
 
   <div id="exportModal" class="modal hidden">
-    <div class="modal-card">
-      <h3>تم الحفظ بنجاح — اختر طريقة الإخراج</h3>
+    <div class="modal-card export-preview-card">
+      <h3>تم الحفظ بنجاح — معاينة الفاتورة</h3>
+      <div id="invoicePreviewBox" class="invoice-preview-box"></div>
       <div class="actions-col">
-        <button type="button" class="btn btn-success btn-lg" onclick="exportWhatsAppPNG()">📲 مشاركة صورة الفاتورة (PNG)</button>
-        <button type="button" class="btn btn-primary btn-lg" onclick="exportA4PDF()">📄 تحميل PDF احترافي (A4)</button>
-        
+        <button id="btnShareInvoiceImg" type="button" class="btn btn-success btn-lg" onclick="exportWhatsAppPNG(this)">📲 مشاركة صورة الفاتورة (PNG)</button>
+        <button id="btnDownloadInvoiceA4" type="button" class="btn btn-primary btn-lg" onclick="exportA4PDF(this)">📄 تحميل PDF احترافي (A4)</button>
         <button type="button" class="btn btn-dark btn-lg" onclick="printThermal80mm()">🖨️ طباعة مباشرة على البرنتر</button>
-        
-        
         <button type="button" class="btn btn-outline" onclick="finishAndClearExport()">إغلاق والبدء في عملية جديدة</button>
       </div>
     </div>
